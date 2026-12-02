@@ -2,6 +2,13 @@
 
 All notable public changes to StataFlow are documented here.
 
+## Unreleased
+
+- Corrected BJS treatment-weighted cluster scores, standard errors and cross-period covariances. Pretrend and treatment contrasts now share a joint covariance matrix.
+- `did_imputation` uses the ado's default minimum effective treatment sample of 30. Set `minn=0` explicitly to estimate small groups. Partial suppression is marked on coefficient rows. A fit with no estimable treatment effect raises an error.
+- Expanded the public Stata 17 comparison suite from 10 to 20 scenarios covering all 14 estimation commands. The BJS standard-error check now uses the standard relative tolerance of 1e-6.
+- Added an offline regression against Stata's JTRAIN coefficients, covariance and row-level estimation sample. Factor-variable expansion now recognizes pandas categorical dtypes through the supported type interface.
+
 ## 1.3.1 - 2026-08-25
 
 ### Changed

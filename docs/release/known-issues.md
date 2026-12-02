@@ -14,7 +14,7 @@ every option provided by the corresponding Stata package.
 | `reghdfe` | Beta | 3-way+ clustering, mobility-group DoF, `group`/`individual` FE |
 | `ivreghdfe` | Beta | CUE, `partial`/`fwl`, `orthog`/`endogtest`/`redundant` |
 | `ppmlhdfe` | Beta | Full `separation` methods, 3-way+ clustering, `keepsingletons` |
-| `did_imputation` | Beta | `window`, `minn`, `hbalance`, `leaveout`, `avgeffectsby` |
+| `did_imputation` | Beta | `window`, `hbalance`, `leaveout`, `avgeffectsby` |
 | `eventstudyinteract` | Beta | `covariates`, `window`, `minn`, complete matrix returns |
 | `csdid` | Beta | `method="ipw"`, `gtcontrol`, `longdiff` |
 | `rdrobust` | Beta | `deriv > 0`; exact `rdplot` bin-selection alignment |
@@ -27,7 +27,8 @@ display/postestimation paths not represented by the aggregate 40-case table.
 | Area | Observed difference | Public boundary |
 |---|---:|---|
 | `reghdfe` / `ivreghdfe` constant SE under 2-way clustering | about 2-16% | Governed by [ADR-0003](../adr/ADR-0003-lsdv-cons-se-under-multiway-cluster.md) |
-| `ivreghdfe` clustered `stdp` when clusters nest all FEs | about 0.28% | `rtol=5e-3` |
+| `did_imputation` cross-period covariance under default Stata float storage | One small covariance on a two-cohort, 20-cluster panel differed by 2.31e-10 in absolute terms (1.49e-6 relative) | Reusing the Stata first-stage residuals with the Python weights reduced the absolute difference to 1.6e-15. [Public test settings](../validation/reproducible-validation.md) |
+| `ppmlhdfe` exposure, robust slope SE | 1.21e-6 relative in the public exposure example at default solver precision | At solver tolerance 1e-12 on both sides the difference is below 2e-11 |
 | `ppmlhdfe` Pearson/deviance/working residuals | about 0.35% | `rtol=5e-3` |
 | `reghdfe` MAP clustered slope SE when clusters nest an FE | about 0.5% | `rtol=5e-3` |
 | `rdrobust` fuzzy RD SE | up to 5% synthetic; 0.5% Senate | Completed comparison, outside strict release aggregate |

@@ -20,7 +20,7 @@ def did_imputation(
     allhorizons: bool = False,
     autosample: bool = False,
     window: Optional[list[int]] = None,
-    minn: Optional[int] = None,
+    minn: Optional[int] = 30,
     controls: Optional[list[str]] = None,
     unitcontrols: Optional[list[str]] = None,
     timecontrols: Optional[list[str]] = None,
@@ -54,6 +54,9 @@ def did_imputation(
         Stata ado (Borusyak ``did_imputation`` Nov 2023), which rejects
         ``window()``. Use :meth:`DIDImputation.fit` directly for the
         Python-native horizon-filtering extension.
+    minn : int, optional
+        Minimum effective treated sample per effect (default 30). An explicit
+        zero disables suppression of small effective samples.
     """
     if kwargs:
         raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")

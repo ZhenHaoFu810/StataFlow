@@ -146,11 +146,7 @@ di as txt "STATAFLOW_PUBLIC_DID_IMPUTATION_OK"
     )
     # Nonzero-effect guard: an all-zero vector is not alignment evidence.
     assert max(abs(c.beta) for c in py.coefficients) > 1.0
-    # Standard errors use the documented Stata comparison tolerance
-    # for the BJS did_imputation ado (rel < 1e-2): the Python asymptotic VCE
-    # differs from the ado by a known small numerical factor, while point
-    # estimates align at the project-standard rel < 1e-6.
-    assert_coef_alignment(py.coefficients, st, se_rtol=1e-2)
+    assert_coef_alignment(py.coefficients, st)
 
 
 def test_csdid_calendar_cohort(stata_path, require_ado):

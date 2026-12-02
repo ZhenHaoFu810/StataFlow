@@ -158,9 +158,9 @@ Relative deviation is `|Python - Stata| / max(|Stata|, 1e-15)`.
 | RD | `rdrobust` | 3/3 | 9.23e-8 | 2.96e-8 |
 | **Total** | **14 public estimation commands** | **40/40** | **2.48e-7** | **2.25e-7** |
 
-Full local Stata validation checks: `856 passed, 12 skipped`. The public,
-self-contained suite passes `10/10` reproducible validation cases with Stata
-17. The values above are stored in
+The July 2026 release recorded `856 passed, 12 skipped` in local Stata checks
+and `10/10` in the public suite. The current development suite contains 20
+reproducible cases across 14 commands. The historical values above are stored in
 [`evidence-summary.json`](research/results/validation/evidence-summary.json).
 The maxima above apply only to the July 2026 release snapshot. Documented
 numerical differences and paths outside this aggregate scope are listed in

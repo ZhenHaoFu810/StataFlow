@@ -224,7 +224,7 @@ def _is_string_like_variable(series: pd.Series) -> bool:
     dtype = series.dtype
     if pd.api.types.is_string_dtype(dtype):
         return True
-    if pd.api.types.is_categorical_dtype(dtype):
+    if isinstance(dtype, pd.CategoricalDtype):
         return any(isinstance(cat, str) for cat in series.cat.categories)
     if dtype == object:
         return bool(series.map(lambda v: isinstance(v, str), na_action="ignore").any())

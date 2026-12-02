@@ -61,9 +61,15 @@ def require_ado(stata_path):
             "}\n"
         )
         PROJECT_STATA_OUTPUT.mkdir(parents=True, exist_ok=True)
-        result = StataRunner().run_do_file(do, output_dir=str(PROJECT_STATA_OUTPUT))
-        log = result.output_content or ""
-        return f"STATA_VALIDATION_ADO_OK {command}" in log
+        result = StataRunner(stata_path=stata_path).run_do_file(
+            do, output_dir=str(PROJECT_STATA_OUTPUT), raise_on_stata_error=True,
+        )
+        lines = (result.output_content or "").splitlines()
+        if result.succeeded and f"STATA_VALIDATION_ADO_OK {command}" in lines:
+            return True
+        if result.succeeded and f"STATA_VALIDATION_ADO_MISSING {command}" in lines:
+            return False
+        pytest.fail(f"Stata could not probe {command}: {result.error_message or result.log_file}")
 
     def _require(command: str) -> None:
         if command not in cache:

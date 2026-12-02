@@ -115,20 +115,20 @@ def run_stata_case(do_content: str, marker: str) -> dict:
     """
     PROJECT_STATA_OUTPUT.mkdir(parents=True, exist_ok=True)
     result = StataRunner().run_do_file(do_content, output_dir=str(PROJECT_STATA_OUTPUT))
-    if result.exit_code != 0:
+    if not result.succeeded:
         raise RuntimeError(f"Stata failed: {result.error_message}")
     log = result.output_content or ""
     if not log:
         raise RuntimeError("Stata produced no output")
-    if marker not in log:
+    lines = [line.strip() for line in log.splitlines()]
+    if marker not in lines:
         raise RuntimeError(
             f"Stata case did not complete: marker {marker!r} not found in log. "
             f"Inspect the log under {PROJECT_STATA_OUTPUT}."
         )
 
     parsed: dict = {"b": {}, "se": {}, "e": {}, "log": log}
-    for line in log.splitlines():
-        stripped = line.strip()
+    for stripped in lines:
         m = _B_LINE.match(stripped)
         if m:
             parsed["b"][m.group(1)] = stata_float(m.group(2))
@@ -158,11 +158,13 @@ def assert_coef_alignment(
     ``se_rtol`` overrides ``rtol`` for standard errors only; point estimates
     are always compared at ``rtol``.
     """
+    names = [row.name for row in py_coefficients]
+    assert names and len(names) == len(set(names)), f"empty or duplicate Python terms: {names}"
+    assert set(names) == st["b"].keys() == st["se"].keys(), (
+        f"coefficient terms differ: Python={names}, Stata b={list(st['b'])}, SE={list(st['se'])}"
+    )
     failures = []
     for row in py_coefficients:
-        if row.name not in st["b"]:
-            failures.append(f"missing Stata coefficient: {row.name}")
-            continue
         ok, msg = tolerance_close(row.beta, st["b"][row.name], rtol=rtol, name=f"beta[{row.name}]")
         if not ok:
             failures.append(msg)

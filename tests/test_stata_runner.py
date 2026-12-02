@@ -11,6 +11,7 @@ from stataflow.stata_runner.runner import (
     DEFAULT_STATA_PATH,
 )
 from tests.stata_validation.test_utils import parse_stata_major_version, tolerance_close
+from tests.stata_validation import test_utils as validation
 
 
 def test_find_stata_executable():
@@ -65,6 +66,26 @@ def test_validation_relative_deviation_uses_documented_denominator():
 
     assert passed is False
     assert "rel_diff=1.00e+00" in message
+
+
+@pytest.mark.parametrize("log,success", [
+    ('. display "CASE_DONE"\nend of do-file', True),
+    ('CASE_DONE\ncommand failed\nr(198);', False),
+])
+def test_validation_requires_executed_marker_and_clean_exit(monkeypatch, tmp_path, log, success):
+    """A do-file echo or a later Stata error cannot certify a case."""
+    result = SimpleNamespace(exit_code=0, succeeded=success, error_message="case failed", output_content=log)
+    monkeypatch.setattr(validation, "PROJECT_STATA_OUTPUT", tmp_path)
+    monkeypatch.setattr(validation.StataRunner, "run_do_file", lambda *a, **kw: result)
+    with pytest.raises(RuntimeError):
+        validation.run_stata_case("", "CASE_DONE")
+
+
+def test_validation_requires_complete_nonempty_coefficient_surfaces():
+    """Check for a missing term on either side before comparing its values."""
+    st = {"b": {"x": 2.0}, "se": {"x": 0.1}}
+    with pytest.raises(AssertionError):
+        validation.assert_coef_alignment([], st)
 
 
 def test_stata_runner_init():

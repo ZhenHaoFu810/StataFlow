@@ -714,7 +714,7 @@ class RDRobust:
         Regularization term scaling for bandwidth selectors.
     """
 
-    # Supported bandwidth selectors (9 total)
+    # Supported bandwidth selectors
     _VALID_BWSELECT = {
         "mserd", "msesum", "msetwo",
         "msecomb1", "msecomb2",

@@ -20,9 +20,9 @@ Cross-command validation evidence is collected separately in [`research/results/
 | [`poisson`](./poisson.md) | Count | Stable | MLE, robust, cluster, predict, margins |
 | [`ppmlhdfe`](./ppmlhdfe.md) | Count / HDFE | Beta | PPML + 1+ FEs, 2-way cluster, eform, separation, residuals, estat ic |
 | [`did_imputation`](./did-imputation.md) | DID / Event Study | Beta | BJS imputation, allhorizons, controls, pretrends, cluster |
-| [`rdrobust`](./rdrobust.md) | RD | Beta | Sharp / Fuzzy RD, 9 bandwidth selectors, covs, cluster/nncluster VCE |
+| [`rdrobust`](./rdrobust.md) | RD | Beta | Sharp / Fuzzy RD, 10 bandwidth selectors, covs, cluster/nncluster VCE |
 | [`eventstudyinteract`](./eventstudyinteract.md) | DID / Event Study | Beta | Sun-Abraham IW estimator, auto dummy generation, cluster |
-| [`csdid`](./csdid.md) | DID / Event Study | Beta | Callaway-Sant'Anna, method="reg"/"dr"/"dripw", event/simple/group/calendar agg |
+| [`csdid`](./csdid.md) | DID / Event Study | Beta | Callaway-Sant'Anna, method="reg"/"drimp"/"dripw", event/simple/group/calendar agg |
 
 ## Status Legend
 

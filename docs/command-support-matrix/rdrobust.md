@@ -6,7 +6,7 @@ Local polynomial Regression Discontinuity estimation with robust bias-corrected 
 
 ## Completeness Status
 
-**Beta** — sharp RD is usable with all 9 automatic bandwidth selectors, covariate adjustment (`covs`), frequency weights (`weights`), masspoints handling (`masspoints`, `bwcheck`), fuzzy RD (`fuzzy`, `sharpbw`), and cluster-robust VCE (`cluster` with `vce="cluster"` or `vce="nncluster"`). The `rdplot` companion command is implemented for IMSE-optimal binning and local polynomial fit overlays, but lacks field-level Stata 17 comparison evidence (bin-selection algorithm differs from Stata by up to 2–3x on real data). Kink designs remain unsupported.
+**Beta** — sharp RD is usable with all 10 automatic bandwidth selectors, covariate adjustment (`covs`), frequency weights (`weights`), masspoints handling (`masspoints`, `bwcheck`), fuzzy RD (`fuzzy`, `sharpbw`), and cluster-robust VCE (`cluster` with `vce="cluster"` or `vce="nncluster"`). The `rdplot` companion command is implemented for IMSE-optimal binning and local polynomial fit overlays, but lacks field-level Stata 17 comparison evidence (bin-selection algorithm differs from Stata by up to 2–3x on real data). Kink designs remain unsupported.
 
 ## Python Entry
 

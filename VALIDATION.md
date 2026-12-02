@@ -61,7 +61,7 @@ Documented numerical or architectural exceptions are described in the
 
 ## Reproducible Validation Cases
 
-Users with Stata 17 can run the 10 self-contained public cases:
+Users with Stata 17 can run the 20 self-contained public cases covering all 14 estimation commands:
 
 ```bash
 pytest tests/stata_validation/ -v -s

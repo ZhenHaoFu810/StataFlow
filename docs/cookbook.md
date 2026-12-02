@@ -921,7 +921,7 @@ result = rdrobust(
 rdrobust vote margin, c(0) covs(z)
 ```
 
-> **Status:** Beta. Sharp and fuzzy RD with 9 bandwidth selectors, covariates, and cluster VCE are supported.
+> **Status:** Beta. Sharp and fuzzy RD with 10 bandwidth selectors, covariates, and cluster VCE are supported.
 
 ### RD with MSE-optimal bandwidth families
 

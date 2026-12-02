@@ -52,6 +52,14 @@ $$
 Validation: `stataflow.estimators._did_time_contract.validate_treatment_time_units`.
 Tests: `tests/test_compat_stata_did.py` (`time` / calendar / relative), Stata validation case `w14_did_time_contract`.
 
+## 加权推断与有效样本（2026-12-02）
+
+规则来源为 Borusyak 等人 2023-11-22 版社区 `did_imputation.ado`。其中 Part 4 在可以插补的处理观测上，逐项计算绝对权重的逆 Herfindahl 指数。默认门槛为 30。对两期各有 24 个处理单位、权重为一个 50 加上 23 个 1 的例子，有效处理样本约为 2.11。整体估计样本在筛选系数前确定。[阈值、部分省略与迁移说明](../adr/ADR-0007-did-imputation-effective-sample.md)
+
+推断对应 ado 第 542–594、623–681 行。尚未处理及从未处理的观测使用第一阶段残差。每个处理效应在“首次处理批次 × 日历期”内中心化，该格内每行的中心化权重等于其处理权重乘以同一聚类的处理权重之和。Python 对每一项求解对照组权重，保持与插补设计矩阵正交。按聚类合计所有处理效应和预趋势的得分，再用得分矩阵的交叉乘积得到报告项之间的协方差。预趋势辅助回归独立剔除固定效应单例，其联合检验使用辅助回归的聚类自由度。
+
+固定面板（240 行）和 JTRAIN 企业面板（382 行、按 1987 年就业规模加权）均在明确指定 `minn=0` 后对照两期系数、标准误和协方差。JTRAIN 跨期协方差在 Stata 为 0.0312971440，在修复后 Python 为 0.0312971460。[可复跑的公开合成验证及求解精度](../validation/reproducible-validation.md)
+
 ## 数据结构要求
 
 - **面板数据**（panel data），每个单元有唯一标识 `id` 和时间标识 `time`。

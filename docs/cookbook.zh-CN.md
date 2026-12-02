@@ -939,7 +939,7 @@ rdrobust vote margin, c(0) h(15) kernel(uniform) vce(hc0)
 ### 7.2 高级 RD 功能
 
 ```python
-# 全部 9 种带宽选择器（MSE-optimal 和 CER-optimal）
+# 全部 10 种带宽选择器（MSE-optimal 和 CER-optimal）
 result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="mserd")
 result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="msetwo")
 result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="msesum")
