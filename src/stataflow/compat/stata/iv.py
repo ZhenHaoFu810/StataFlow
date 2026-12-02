@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from stataflow.results.result import ResultSchema
+from stataflow.compat.stata._options import parse_cluster_vce, reject_unsupported_options
 from stataflow.estimators import IV2SLS, IVAbsorbingOLS
 from stataflow.compat.stata.factor_variables import (
     expand_factor_terms,
@@ -11,6 +13,19 @@ from stataflow.compat.stata.factor_variables import (
     parse_absorb,
     restore_factor_omitted_rows,
 )
+
+
+_UNIMPLEMENTED_OPTIONS = (
+    "level", "beta", "eform", "orthog", "endogtest", "redundant", "partial", "fwl", "wmatrix", "ffirst",
+)
+
+
+def _iv_vce_alias(vce: str) -> str:
+    """Map the supported HC1 alias for either IV estimator."""
+    vce_lower = (vce or "").lower()
+    if vce_lower in ("hc2", "hc3"):
+        raise NotImplementedError(f"vce({vce}) is not yet supported. Use 'robust' or 'cluster'.")
+    return "robust" if vce_lower == "hc1" else vce
 
 
 def ivregress_2sls(
@@ -26,37 +41,16 @@ def ivregress_2sls(
     first: bool = False,
     missing: str = "drop",
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``ivregress 2sls``.
 
     Maps to :class:`stataflow.estimators.IV2SLS`.
     """
-    # Parse Stata-style vce(cluster var) syntax
-    if vce is not None and vce.startswith('cluster '):
-        cluster = vce.split(' ', 1)[1]
-        vce = 'cluster'
-    # Map HC subtypes: hc1 is alias for robust; hc2/hc3 not yet implemented
-    vce_lower = (vce or "").lower()
-    if vce_lower == "hc1":
-        vce = "robust"
-    elif vce_lower in ("hc2", "hc3"):
-        raise NotImplementedError(f"vce({vce}) is not yet supported. Use 'robust' or 'cluster'.")
+    vce, cluster = parse_cluster_vce("ivregress_2sls", vce, cluster)
+    vce = _iv_vce_alias(vce)
 
-    for known_unsupported in ("level", "beta", "eform"):
-        if known_unsupported in kwargs:
-            kwargs.pop(known_unsupported)
-            raise NotImplementedError(
-                f"'{known_unsupported}' is not yet supported by the ivregress_2sls wrapper."
-            )
-    for known_unimplemented in ("orthog", "endogtest", "redundant", "partial", "fwl", "wmatrix", "ffirst"):
-        if known_unimplemented in kwargs:
-            kwargs.pop(known_unimplemented)
-            raise NotImplementedError(
-                f"'{known_unimplemented}' is not yet supported by the ivreghdfe wrapper."
-            )
-    if kwargs:
-        raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")
+    reject_unsupported_options("ivregress_2sls", kwargs, _UNIMPLEMENTED_OPTIONS)
 
     screen_vars = [y]
     for term in x_exog + x_endog + instruments:
@@ -102,7 +96,7 @@ def ivreghdfe(
     fuller: float = 0.0,
     kclass: float | None = None,
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``ivreghdfe``.
 
@@ -128,31 +122,10 @@ def ivreghdfe(
     kclass : float, optional
         User-specified k-class parameter for LIML.
     """
-    for known_unsupported in ("level", "beta", "eform"):
-        if known_unsupported in kwargs:
-            kwargs.pop(known_unsupported)
-            raise NotImplementedError(
-                f"'{known_unsupported}' is not yet supported by the ivreghdfe wrapper."
-            )
-    for known_unimplemented in ("orthog", "endogtest", "redundant", "partial", "fwl", "wmatrix", "ffirst"):
-        if known_unimplemented in kwargs:
-            kwargs.pop(known_unimplemented)
-            raise NotImplementedError(
-                f"'{known_unimplemented}' is not yet supported by the ivreghdfe wrapper."
-            )
-    if kwargs:
-        raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")
+    reject_unsupported_options("ivreghdfe", kwargs, _UNIMPLEMENTED_OPTIONS)
 
-    # Parse Stata-style vce(cluster var) syntax
-    if vce is not None and vce.startswith('cluster '):
-        cluster = vce.split(' ', 1)[1]
-        vce = 'cluster'
-    # Map HC subtypes: hc1 is alias for robust; hc2/hc3 not yet implemented
-    vce_lower = (vce or "").lower()
-    if vce_lower == "hc1":
-        vce = "robust"
-    elif vce_lower in ("hc2", "hc3"):
-        raise NotImplementedError(f"vce({vce}) is not yet supported. Use 'robust' or 'cluster'.")
+    vce, cluster = parse_cluster_vce("ivreghdfe", vce, cluster)
+    vce = _iv_vce_alias(vce)
 
     # Support Stata-style space-separated cluster variables
     if isinstance(cluster, str) and ' ' in cluster:

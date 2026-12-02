@@ -5,6 +5,8 @@ import pandas as pd
 import pytest
 from types import SimpleNamespace
 
+from stataflow import Logit, Poisson, Probit
+from stataflow.compat.stata.factor_variables import expand_factor_terms
 from stataflow.postestimation import (
     estat_summarize,
     estat_ic,
@@ -12,6 +14,45 @@ from stataflow.postestimation import (
     predict_xb,
     predict_residuals,
 )
+
+
+@pytest.fixture(scope="module")
+def factor_margins_data():
+    """Seeded 800-row sample used for the Stata 17 margins reference values."""
+    rng = np.random.default_rng(20260612)
+    group = rng.integers(0, 2, 800)
+    x = rng.normal(size=len(group))
+    probability = 1 / (1 + np.exp(-(-0.4 + 0.9 * group + 0.55 * x)))
+    mean_count = np.exp(0.2 + 0.45 * group + 0.25 * x)
+    data = pd.DataFrame({
+        "g": group, "x": x,
+        "binary": rng.binomial(1, probability),
+        "count": rng.poisson(mean_count),
+    })
+    return expand_factor_terms(data, ["i.g", "x"])
+
+
+# Stata 17: fit each model on i.g and x, then margins, dydx(*) [atmeans].
+# Each pair contains the marginal effect and its delta-method standard error.
+@pytest.mark.parametrize("estimator,outcome,mode,factor,continuous", [
+    (Logit, "binary", "dydx", (0.199499927346, 0.033482683767), (0.130997696013, 0.015874415946)),
+    (Logit, "binary", "atmeans", (0.214413740912, 0.035835515073), (0.147335603470, 0.020440739905)),
+    (Probit, "binary", "dydx", (0.200543905393, 0.033456011062), (0.130845536403, 0.015768409128)),
+    (Probit, "binary", "atmeans", (0.212488604838, 0.035326591413), (0.143877374675, 0.019401351144)),
+    (Poisson, "count", "dydx", (0.709426455085, 0.088575559042), (0.407714087154, 0.046875223786)),
+    (Poisson, "count", "atmeans", (0.686961097102, 0.086082612204), (0.383832912486, 0.041553368861)),
+])
+def test_glm_margins_match_stata(factor_margins_data, estimator, outcome, mode, factor, continuous):
+    data, columns = factor_margins_data
+    model = estimator(data, outcome, columns)
+    model.fit()
+    margins = model.margins(type=mode)
+    assert margins.nobs == len(data)
+    assert list(margins.params) == list(margins.bse) == ["1.g", "x"]
+    for term, reference in [("1.g", factor), ("x", continuous)]:
+        np.testing.assert_allclose(
+            [margins.params[term], margins.bse[term]], reference, rtol=1e-6, atol=0,
+        )
 
 
 class TestEstatSummarize:

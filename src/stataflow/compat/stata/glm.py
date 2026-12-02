@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from stataflow.results.result import ResultSchema
+from stataflow.compat.stata._options import reject_unsupported_options
 from stataflow.estimators import Logit, Probit, Poisson
 from stataflow.compat.stata.factor_variables import (
     expand_factor_terms,
@@ -24,7 +26,7 @@ def logit(
     or_: bool = False,
     missing: str = "drop",
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``logit``.
 
@@ -38,8 +40,7 @@ def logit(
     eform = or_
     if aweight is not None:
         raise ValueError("aweights not allowed by Stata's logit command")
-    if kwargs:
-        raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")
+    reject_unsupported_options("logit", kwargs)
 
     screen_vars = [y]
     for term in x:
@@ -71,7 +72,7 @@ def probit(
     noconstant: bool = False,
     missing: str = "drop",
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``probit``.
 
@@ -79,8 +80,7 @@ def probit(
     """
     if aweight is not None:
         raise ValueError("aweights not allowed by Stata's probit command")
-    if kwargs:
-        raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")
+    reject_unsupported_options("probit", kwargs)
 
     screen_vars = [y]
     for term in x:
@@ -116,7 +116,7 @@ def poisson(
     eform: bool = False,
     missing: str = "drop",
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``poisson``.
 
@@ -132,8 +132,7 @@ def poisson(
     eform = eform or irr
     if aweight is not None:
         raise ValueError("aweights not allowed by Stata's poisson command")
-    if kwargs:
-        raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")
+    reject_unsupported_options("poisson", kwargs)
 
     if exposure is not None:
         raise NotImplementedError("exposure is not yet supported in stataflow.poisson")

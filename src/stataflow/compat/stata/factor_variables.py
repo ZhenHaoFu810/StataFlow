@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import re
 from itertools import combinations, product
+from collections.abc import Sequence
 from typing import List, Tuple, Set, Any, Optional
 
 import numpy as np
@@ -224,7 +225,7 @@ def _is_string_like_variable(series: pd.Series) -> bool:
     dtype = series.dtype
     if pd.api.types.is_string_dtype(dtype):
         return True
-    if pd.api.types.is_categorical_dtype(dtype):
+    if isinstance(dtype, pd.CategoricalDtype):
         return any(isinstance(cat, str) for cat in series.cat.categories)
     if dtype == object:
         return bool(series.map(lambda v: isinstance(v, str), na_action="ignore").any())
@@ -287,14 +288,14 @@ def _expand_single_term(data: pd.DataFrame, term: str, level_source: Optional[pd
             if len(levels) <= 1:
                 # No variation to model
                 return []
-            out_cols = []
+            indicators = []
             for lvl in levels:
                 if lvl == base or lvl in omitted:
                     continue
                 col_name = f"{_col_name_safe(lvl)}.{var}"
                 data[col_name] = _make_dummy(data[var], lvl)
-                out_cols.append(col_name)
-            return out_cols
+                indicators.append(col_name)
+            return indicators
 
     if len(parts) == 3 and parts[1] in ("#", "##"):
         left, op, right = parts
@@ -422,7 +423,11 @@ def _expand_single_term(data: pd.DataFrame, term: str, level_source: Optional[pd
     raise ValueError(f"Unsupported factor term structure: {term}")
 
 
-def _interaction_of_atoms(data: pd.DataFrame, atoms: list, level_source: Optional[pd.DataFrame] = None) -> list[str]:
+def _interaction_of_atoms(
+    data: pd.DataFrame,
+    atoms: Sequence[tuple[str, str, Any, set[int]]],
+    level_source: Optional[pd.DataFrame] = None,
+) -> list[str]:
     """Generate interaction columns for a list of atoms (cartesian product of expansions)."""
     from itertools import product
     src = level_source if level_source is not None else data

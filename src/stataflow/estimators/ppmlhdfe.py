@@ -12,6 +12,7 @@ import pandas as pd
 from scipy.stats import chi2 as chi2_dist, norm as norm_dist
 from typing import Optional
 from types import SimpleNamespace
+from stataflow.estimators._absorb_spec import AbsorbSpec
 from stataflow.results.result import (
     ResultSchema,
     ModelInfo,
@@ -54,7 +55,7 @@ class PPMLHDFE:
         data: pd.DataFrame,
         y: str,
         x: list[str],
-        absorb: str | list[str],
+        absorb: str | list[str] | list[AbsorbSpec],
         add_constant: bool = True,
         missing: str = "drop",
         max_iter: int = 100,
@@ -69,7 +70,6 @@ class PPMLHDFE:
         self.data = data
         self.y = y
         self.x = list(x)
-        from stataflow.estimators._absorb_spec import AbsorbSpec
         if isinstance(absorb, list) and len(absorb) > 0 and isinstance(absorb[0], AbsorbSpec):
             self.absorb_vars = [spec.var for spec in absorb]
         else:
@@ -346,6 +346,30 @@ class PPMLHDFE:
 
         return cov_full, cluster_count
 
+    def _prepare_sample(self, cluster_vars: Optional[list[str]]) -> tuple[int, int]:
+        """Screen on original row positions and return singleton and separation counts."""
+        eligible = None if self._offset_vec is None else ~np.isnan(self._offset_vec)
+        singletons = 0
+        separated = 0
+        while True:
+            self._abs_ols._prepare_data(cluster_vars=cluster_vars, sample_filter=eligible)
+            singletons += self._abs_ols._num_singletons
+            if self.separation != "fe":
+                return singletons, separated
+
+            frame = self._abs_ols._df
+            drop = np.zeros(len(frame), dtype=bool)
+            for group in self.absorb_vars:
+                group_total = frame.groupby(group, observed=True)[self.y].transform("sum")
+                drop |= group_total.to_numpy() == 0
+            if not drop.any():
+                return singletons, separated
+
+            # Dropping all-zero FE groups can create singletons in another FE.
+            eligible = np.array(self._abs_ols._sample_mask, dtype=bool)
+            eligible[np.flatnonzero(eligible)[drop]] = False
+            separated += int(drop.sum())
+
     def fit(
         self,
         vce: str = "robust",
@@ -365,38 +389,10 @@ class PPMLHDFE:
 
         cluster_vars = [cluster] if isinstance(cluster, str) else cluster
 
-        # Prepare LSDV data via AbsorbingOLS
-        self._abs_ols._prepare_data(cluster_vars=cluster_vars)
+        num_singletons, num_sep_dropped = self._prepare_sample(cluster_vars)
         raw_weights_current = None
         if self._weights_vec is not None:
             raw_weights_current = self._weights_vec[self._abs_ols._sample_mask]
-
-        # separation(fe): drop FE groups where all y == 0
-        num_sep_dropped = 0
-        if self.separation == "fe":
-            df = self._abs_ols._df
-            drop_idx = set()
-            for var in self.absorb_vars:
-                grouped = df.groupby(var)[self.y].sum()
-                sep_levels = grouped[grouped == 0].index
-                drop_idx.update(df.index[df[var].isin(sep_levels)].tolist())
-            if drop_idx:
-                keep_rows = ~df.index.isin(drop_idx)
-                df_clean = df.drop(index=list(drop_idx)).copy()
-                num_sep_dropped = len(drop_idx)
-                if raw_weights_current is not None:
-                    raw_weights_current = raw_weights_current[keep_rows]
-                self._abs_ols = AbsorbingOLS(
-                    data=df_clean,
-                    y=self.y,
-                    x=self.x,
-                    absorb=self.absorb_vars,
-                    add_constant=self.add_constant,
-                    missing=self.missing,
-                    weights=raw_weights_current,
-                    weight_type="aweight",
-                )
-                self._abs_ols._prepare_data(cluster_vars=cluster_vars)
 
         X_full = self._abs_ols._design_matrix.copy()
         y = self._abs_ols._dep_var
@@ -557,6 +553,7 @@ class PPMLHDFE:
 
         result = ResultSchema()
         result.model = ModelInfo(
+            family_metadata={"confidence_level": 100 * (1 - alpha)},
             command="ppmlhdfe",
             estimator_family="ppmlhdfe",
             dependent_variable=self.y,
@@ -606,8 +603,8 @@ class PPMLHDFE:
         warnings = []
         if self._abs_ols._collinear_dropped:
             warnings.append(f"Collinear variables dropped: {', '.join(self._abs_ols._collinear_dropped)}")
-        if getattr(self._abs_ols, '_num_singletons', 0) > 0:
-            warnings.append(f"Singleton observations dropped: {self._abs_ols._num_singletons}")
+        if num_singletons:
+            warnings.append(f"Singleton observations dropped: {num_singletons}")
         if num_sep_dropped > 0:
             warnings.append(f"Separation observations dropped: {num_sep_dropped}")
         result.diagnostics = DiagnosticsInfo(

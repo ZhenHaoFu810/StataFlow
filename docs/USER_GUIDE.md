@@ -91,6 +91,13 @@ text = result.summary(width=100)
 html = result.to_html()
 ```
 
+The interval heading uses the confidence level from the fit. For example,
+`regress(df, y="wage", x=["edu"], level=90)` displays 90% in text and HTML.
+Use `result.to_dict()` for an independent, editable snapshot or
+`result.to_json()` to archive it. `ResultSchema.from_json(...)` restores the
+reported values and confidence level. Older archives without a recorded level
+display the saved endpoints under a generic confidence-interval heading.
+
 For programmatic access:
 
 ```python

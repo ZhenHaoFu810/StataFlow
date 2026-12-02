@@ -394,12 +394,12 @@ class CSDID:
         n_units_total = len(units)
         self._set_inference_units(df, units)
 
-        # Group-time SEs
+        # The unit-to-cluster mapping is common to every group-time contrast.
+        unit_to_cluster = df.set_index(uid)[self._cluster_var].to_dict() if self._cluster_var != uid else None
         se_gt = {}
         for k, ifs in if_gt.items():
-            if self._cluster_var != uid:
-                unit_to_cluster = df.set_index(uid)[self._cluster_var].to_dict()
-                cluster_sums = {}
+            if unit_to_cluster is not None:
+                cluster_sums: dict[object, float] = {}
                 for u, val in ifs.items():
                     c = unit_to_cluster.get(u)
                     if c is not None:
@@ -413,7 +413,7 @@ class CSDID:
         self._group_time_se = se_gt
 
         # Event study aggregation using Stata's aggte delta-method
-        event_map = {}
+        event_map: dict[float, list[tuple[float, float]]] = {}
         for (g, t) in att_gt:
             e = t - g
             event_map.setdefault(e, []).append((g, t))
@@ -431,10 +431,11 @@ class CSDID:
             rifgt[(g, t)] = {u: n_units_total * if_gt[(g, t)][u] + att for u in units}
             rifwt[(g, t)] = {u: (1.0 / scale if cohort_map.loc[u] == g else 0.0) for u in units}
 
-        event_est = {}
-        event_rif = {}
-        event_se = {}
-        event_if = {}
+        # Numeric event times and the named pre/post averages share this table.
+        event_est: dict[float | str, float] = {}
+        event_rif: dict[float | str, dict[object, float]] = {}
+        event_se: dict[float | str, float] = {}
+        event_if: dict[float | str, dict[object, float]] = {}
 
         # Pre_avg and Post_avg using aggte on event-time RIFs with equal weights
         # Stata uses J(rows(aux), n, 1) as weight matrix for Pre_avg/Post_avg
@@ -796,10 +797,10 @@ class CSDID:
         names = [c.name for c in coefficients]
         keys = param_keys
         if keys:
-            influence = np.column_stack([
+            influence = np.asarray([
                 [self._event_if[key].get(unit, 0.0) for unit in self._units]
                 for key in keys
-            ])
+            ], dtype=float).T
         else:
             influence = np.empty((len(self._units), 0))
         cov = self._influence_covariance(influence)
@@ -809,6 +810,7 @@ class CSDID:
 
         result = ResultSchema(
             model=ModelInfo(
+                family_metadata={"confidence_level": 95.0},
                 command="csdid",
                 estimator_family="csdid",
                 dependent_variable=self.y_name,
@@ -1084,6 +1086,7 @@ class CSDID:
         """Build a ResultSchema for the pretrend joint Wald test."""
         return ResultSchema(
             model=ModelInfo(
+                family_metadata={"confidence_level": 95.0},
                 command="csdid",
                 estimator_family="csdid",
                 dependent_variable=self.y_name,
@@ -1147,6 +1150,7 @@ class CSDID:
 
         return ResultSchema(
             model=ModelInfo(
+                family_metadata={"confidence_level": 95.0},
                 command="csdid",
                 estimator_family="csdid",
                 dependent_variable=self.y_name,

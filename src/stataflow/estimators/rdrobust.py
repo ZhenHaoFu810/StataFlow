@@ -714,7 +714,7 @@ class RDRobust:
         Regularization term scaling for bandwidth selectors.
     """
 
-    # Supported bandwidth selectors (9 total)
+    # Supported bandwidth selectors
     _VALID_BWSELECT = {
         "mserd", "msesum", "msetwo",
         "msecomb1", "msecomb2",
@@ -1296,6 +1296,7 @@ class RDRobust:
 
         result = ResultSchema(
             model=ModelInfo(
+                family_metadata={"confidence_level": self.level},
                 command="rdrobust",
                 estimator_family="rd",
                 dependent_variable=self.y_var,

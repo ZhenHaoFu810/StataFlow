@@ -22,7 +22,7 @@ result = xtreg_fe(data, y="depvar", x=["x1", "x2"], fe="id")
 | `fe` | `str` | Entity identifier |
 | `vce` | `str` | `"ols"`, `"robust"`, `"cluster"` (`robust` is panel-robust: the same sandwich as `cluster(fe)` in Stata 17) |
 | `cluster` | `str` | Cluster variable (required when `vce="cluster"`) |
-| `level` | `int` | Confidence level (default 95) |
+| `level` | numeric | Confidence percentage, 10 through 99.99 with up to two decimal places (default 95). [Option details](../adr/ADR-0008-command-option-validation.md) |
 | `missing` | `str` | `"drop"` only |
 
 ## Supported Result Fields

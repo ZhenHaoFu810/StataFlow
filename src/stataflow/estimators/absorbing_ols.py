@@ -587,7 +587,8 @@ class AbsorbingOLS:
         )
 
     def _prepare_data(
-        self, cluster_vars: Optional[list[str]] = None, build_dummies: bool = True
+        self, cluster_vars: Optional[list[str]] = None, build_dummies: bool = True,
+        *, sample_filter: Optional[np.ndarray] = None,
     ) -> tuple[np.ndarray, np.ndarray, list[bool], int, Optional[list[dict]]]:
         """
         Prepare design matrix and dependent variable.
@@ -597,6 +598,8 @@ class AbsorbingOLS:
 
         When build_dummies=False, skips dummy construction and returns FE factor
         info for MAP iterative absorption instead.
+        A sample_filter selects positions in the original input before singleton
+        removal. The returned sample mask always addresses the full input.
         """
         all_vars = [self.y] + self.absorb_vars + self.x
         # Include slope variables so they are not dropped for missingness
@@ -630,6 +633,8 @@ class AbsorbingOLS:
         # Drop missing values
         if self.missing == "drop":
             mask = df.notna().all(axis=1)
+            if sample_filter is not None:
+                mask &= sample_filter
             df = df[mask]
         else:
             raise ValueError(f"missing='{self.missing}' not supported")
@@ -640,6 +645,9 @@ class AbsorbingOLS:
             self._num_singletons = num_singletons
         else:
             self._num_singletons = 0
+
+        if df.empty:
+            raise ValueError("No observations remain after sample screening and singleton removal.")
 
         # Extract weights after missing/singleton drop
         if weight_arr is not None:
@@ -1533,6 +1541,7 @@ class AbsorbingOLS:
         result = ResultSchema()
         absorb_var = self.absorb_vars[0] if len(self.absorb_vars) == 1 else None
         result.model = ModelInfo(
+            family_metadata={"confidence_level": 100 * (1 - alpha)},
             command="reghdfe" if self._reghdfe_mode else "areg",
             estimator_family="absorbing_ols",
             dependent_variable=self.y,

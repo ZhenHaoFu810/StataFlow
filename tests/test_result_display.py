@@ -27,6 +27,7 @@ def _result(command: str = "regress", family: str = "ols") -> ResultSchema:
     return ResultSchema(
         model=ModelInfo(
             command=command,
+            family_metadata={"confidence_level": 95},
             estimator_family=family,
             dependent_variable="outcome",
             regressors=[names[0]],

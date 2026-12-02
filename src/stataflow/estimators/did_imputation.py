@@ -1,9 +1,15 @@
 """DID imputation estimator (Borusyak, Jaravel, Spiess)."""
 
+from __future__ import annotations
+
+from numbers import Integral
+from typing import Optional
+
 import numpy as np
 import pandas as pd
+from scipy.stats import f as f_dist
 from scipy.stats import norm as norm_dist
-from typing import Optional
+
 from stataflow.results.result import (
     ResultSchema,
     ModelInfo,
@@ -56,7 +62,7 @@ class DIDImputation:
         allhorizons: bool = False,
         autosample: bool = False,
         window: Optional[list[int]] = None,
-        minn: Optional[int] = None,
+        minn: Optional[int] = 30,
         alpha: float = 0.05,
         controls: Optional[list[str]] = None,
         unitcontrols: Optional[list[str]] = None,
@@ -84,8 +90,8 @@ class DIDImputation:
             Two-element list [min, max] restricting the relative-time horizons
             to compute. Applied after ``allhorizons`` filtering.
         minn : int, optional
-            Minimum number of imputable observations required per horizon.
-            Horizons with fewer imputable observations are skipped.
+            Minimum effective treated sample per effect (default 30).
+            Set to zero to disable the effective-sample filter.
         alpha : float
             Significance level for confidence intervals.
 
@@ -97,6 +103,11 @@ class DIDImputation:
         if cluster is None:
             cluster = self.id_var
 
+        if minn is None:
+            minn = 30
+        if isinstance(minn, bool) or not isinstance(minn, Integral) or minn < 0:
+            raise ValueError("minn must be a nonnegative integer")
+
         if sum and autosample:
             raise ValueError("sum cannot be combined with autosample")
 
@@ -106,7 +117,7 @@ class DIDImputation:
 
         # Stata uses missing first_treat to identify never-treated controls, so
         # only outcome and panel identifiers participate in missing screening.
-        key_vars = [self.y_var, self.id_var, self.time_var]
+        key_vars = [self.y_var, self.id_var, self.time_var, cluster]
         cov_vars = []
         if controls is not None:
             cov_vars.extend(controls)
@@ -164,9 +175,6 @@ class DIDImputation:
         has_covariates = (
             controls is not None or unitcontrols is not None or timecontrols is not None or pretrends > 0
         )
-        cov_matrix = None
-        col_names = None
-        df_resid_ctrl = None
         cov_result_pre = None
         if has_covariates:
             # Main regression: without pretrends for Y0 computation
@@ -190,13 +198,6 @@ class DIDImputation:
                     pretrend_cols=pretrend_cols,
                     cluster=cluster,
                 )
-                cov_matrix = cov_result_pre.get("cov")
-                col_names = cov_result_pre.get("col_names")
-                df_resid_ctrl = cov_result_pre.get("df_resid")
-            else:
-                cov_matrix = cov_result.get("cov")
-                col_names = cov_result.get("col_names")
-                df_resid_ctrl = cov_result.get("df_resid")
         else:
             alpha_fe, gamma_fe = self._fit_twfe(
                 df, self.y_var, self.id_var, self.time_var, control_mask
@@ -205,43 +206,9 @@ class DIDImputation:
             uc_slopes = None
             tc_slopes = None
 
-        # Predict Y0 for all observations
-        df["_Y0"] = 0.0
-
-        # Regular FEs
-        if alpha_fe is not None:
-            df["_Y0"] += df[self.id_var].map(alpha_fe).fillna(0.0)
-        if gamma_fe is not None:
-            df["_Y0"] += df[self.time_var].map(gamma_fe).fillna(0.0)
-
-        # Unitcontrols: unit-specific intercepts and slopes
-        if uc_slopes is not None:
-            uc_alphas = uc_slopes.get("_intercepts", {})
-            for uid, alpha in uc_alphas.items():
-                df.loc[df[self.id_var] == uid, "_Y0"] += alpha
-            for z, slopes in uc_slopes.items():
-                if z == "_intercepts":
-                    continue
-                for uid, slope in slopes.items():
-                    mask_u = df[self.id_var] == uid
-                    df.loc[mask_u, "_Y0"] += df.loc[mask_u, z] * slope
-
-        # Timecontrols: time-specific intercepts and slopes
-        if tc_slopes is not None:
-            tc_gammas = tc_slopes.get("_intercepts", {})
-            for tval, gamma in tc_gammas.items():
-                df.loc[df[self.time_var] == tval, "_Y0"] += gamma
-            for w, slopes in tc_slopes.items():
-                if w == "_intercepts":
-                    continue
-                for tval, slope in slopes.items():
-                    mask_t = df[self.time_var] == tval
-                    df.loc[mask_t, "_Y0"] += df.loc[mask_t, w] * slope
-
-        # Global controls
-        if beta_controls is not None:
-            for j, c in enumerate(controls):
-                df["_Y0"] += df[c] * beta_controls[j]
+        df["_Y0"] = self._predict_untreated(
+            df, alpha_fe, gamma_fe, uc_slopes, tc_slopes, beta_controls
+        )
 
         # Determine which observations can be imputed
         # A unit must have at least one control obs for alpha to be valid
@@ -263,9 +230,15 @@ class DIDImputation:
         # Determine horizons to compute.
         # Without allhorizons: compute a single aggregate tau coefficient.
         # With allhorizons: compute event-study tauh for each non-negative horizon.
+        explicit_wtr_list = [wtr] if isinstance(wtr, str) else (list(wtr) if wtr is not None else [])
+        if allhorizons and len(explicit_wtr_list) > 1:
+            raise ValueError("Multiple wtr variables cannot be combined with allhorizons")
         if allhorizons or wtr is not None or hetby is not None:
-            observed_horizons = df.loc[ever_treated_mask, "_K"].dropna().unique()
-            horizons = sorted([h for h in observed_horizons if h >= 0])
+            horizon_sample = df["_D"].eq(1)
+            if len(explicit_wtr_list) == 1:
+                target = df[explicit_wtr_list[0]]
+                horizon_sample &= target.notna() & target.ne(0)
+            horizons = sorted(df.loc[horizon_sample, "_K"].unique())
         else:
             horizons = [None]  # aggregate mode
 
@@ -285,8 +258,7 @@ class DIDImputation:
             if wtr is None:
                 base_wtrs = [("tau", None)]
             else:
-                wtr_list = [wtr] if isinstance(wtr, str) else list(wtr)
-                for w in wtr_list:
+                for w in explicit_wtr_list:
                     base_wtrs.append((w, w))
             if hetby is not None:
                 hetby_values = sorted(
@@ -315,146 +287,92 @@ class DIDImputation:
                         entry_col = base_col
                     wtr_entries.append((base_name, entry_col))
 
-        explicit_wtr_list = (
-            [wtr] if isinstance(wtr, str) else (list(wtr) if wtr is not None else [])
-        )
         if len(explicit_wtr_list) > 1 and len(horizons) > 1:
             raise ValueError(
                 "Multiple wtr variables cannot be combined with multiple horizons"
             )
 
-        # Normalize weights
-        for name, col in wtr_entries:
-            norm_col = f"{col}_norm"
-            wtr_mask = ever_treated_mask & df[col].notna() & (df[col] != 0)
-            if not sum:
-                w_sum = df.loc[wtr_mask, col].sum()
-                if w_sum > 0:
-                    df[norm_col] = df[col] / w_sum
-                else:
-                    df[norm_col] = 0.0
-            else:
-                df[norm_col] = df[col].fillna(0.0)
-
-        # Compute tau for each horizon
+        # Compute each treatment contrast on its own imputable sample.
         tau_results = []
+        suppressed_terms = []
+        effective_sample_mask = control_mask.copy()
         for wtr_name, wtr_col in wtr_entries:
-            norm_col = f"{wtr_col}_norm"
+            treatment_weights = df[wtr_col]
             for h in horizons:
+                h_mask = df["_D"] == 1 if h is None else df["_K"] == h
+                wtr_mask = h_mask & treatment_weights.notna() & treatment_weights.ne(0)
+                if not sum and (treatment_weights[wtr_mask] < 0).any():
+                    raise ValueError("Negative treatment weights require sum=True.")
                 if h is None:
-                    # Aggregate mode: single tau across all post-treated obs
-                    h_mask = ever_treated_mask & (df["_D"] == 1)
+                    coeff_name = wtr_name
+                elif wtr_name == "tau" and hetby is None:
+                    coeff_name = f"tau{int(h)}"
                 else:
-                    h_mask = ever_treated_mask & (df["_K"] == h)
-                wtr_mask = h_mask & df[norm_col].notna() & (df[norm_col] != 0)
-                if wtr_mask.sum() == 0:
-                    if allhorizons or wtr is not None or hetby is not None:
-                        if wtr_name == "tau" and hetby is None:
-                            coeff_name = f"tau{int(h)}" if h is not None else "tau"
-                        else:
-                            coeff_name = f"{wtr_name}_h{int(h)}" if h is not None else f"{wtr_name}"
-                        tau_results.append({
-                            "name": coeff_name,
-                            "beta": 0.0,
-                            "std_err": 0.0,
-                            "dropped": True,
-                            "n_total": 0,
-                            "n_imputable": 0,
-                        })
-                    continue
+                    coeff_name = f"{wtr_name}_h{int(h)}"
 
-                # Check if any imputable treated obs exist
-                imputable_mask = wtr_mask & (df["_can_impute"] == 1)
-                n_total = wtr_mask.sum()
-                n_imputable = imputable_mask.sum()
+                effective_mask = wtr_mask & df["_can_impute"].eq(1)
+                if (wtr_mask & ~effective_mask).any() and not autosample:
+                    raise RuntimeError(
+                        f"Could not impute FE for coefficient {coeff_name}. "
+                        "Use autosample=True to drop automatically."
+                    )
 
-                # minn: skip horizon if too few imputable observations
-                if minn is not None and n_imputable < minn:
-                    continue
+                # The ado sets e(sample) before screening for small effective sizes.
+                effective_sample_mask |= effective_mask
+                weights = treatment_weights[effective_mask].to_numpy(dtype=float)
+                omitted = len(weights) == 0
+                if minn > 0 and not omitted:
+                    abs_weights = np.abs(weights)
+                    scaled = abs_weights / abs_weights.max()
+                    effective_n = scaled.sum() ** 2 / np.dot(scaled, scaled)
+                    if effective_n < minn:
+                        suppressed_terms.append(coeff_name)
+                        omitted = True
 
-                # Determine coefficient name
-                if wtr_name == "tau" and hetby is None:
-                    coeff_name = f"tau{int(h)}" if h is not None else "tau"
-                else:
-                    coeff_name = f"{wtr_name}_h{int(h)}" if h is not None else f"{wtr_name}"
-
-                if n_imputable == 0:
-                    if not autosample:
-                        raise RuntimeError(
-                            f"Could not impute FE for coefficient {coeff_name}. "
-                            "Use autosample=True to drop automatically."
-                        )
-                    # Coefficient completely dropped
-                    tau_results.append({
-                        "name": coeff_name,
-                        "beta": 0.0,
-                        "std_err": 0.0,
-                        "dropped": True,
-                        "n_total": n_total,
-                        "n_imputable": 0,
-                    })
-                    continue
-
-                # Autosample: drop non-imputable observations and re-normalize
-                if n_imputable < n_total and autosample:
-                    effective_mask = imputable_mask
-                else:
-                    effective_mask = wtr_mask
-
-                weights = df.loc[effective_mask, norm_col]
-                if not sum and weights.sum() > 0:
-                    beta = (
-                        df.loc[effective_mask, "_effect"]
-                        * weights / weights.sum()
-                    ).sum()
-                else:
-                    beta = (
-                        df.loc[effective_mask, "_effect"]
-                        * weights
-                    ).sum()
-
+                beta = 0.0
+                if not omitted:
+                    if not sum:
+                        weights = weights / weights.sum()
+                    beta = float(np.dot(df.loc[effective_mask, "_effect"], weights))
                 tau_results.append({
                     "name": coeff_name,
-                    "beta": float(beta),
-                    "std_err": None,  # computed later
-                    "dropped": False,
-                    "n_total": n_total,
-                    "n_imputable": n_imputable,
+                    "beta": beta,
+                    "dropped": omitted,
                     "effective_mask": effective_mask,
-                    "norm_col": norm_col,
+                    "weight_col": wtr_col,
                 })
 
-        # Compute effective sample size (after autosample)
-        effective_sample_mask = control_mask.copy()
-        for tr in tau_results:
-            if not tr.get("dropped", False):
-                effective_sample_mask = effective_sample_mask | tr["effective_mask"]
+        if not any(not tr["dropped"] for tr in tau_results):
+            if suppressed_terms:
+                raise ValueError(
+                    f"did_imputation: no coefficients survived minn={minn}. "
+                    f"Suppressed treatment effects: {', '.join(suppressed_terms)}. "
+                    "Set minn=0 to report effects with small effective samples."
+                )
+            raise ValueError(
+                "did_imputation: no coefficients have imputable, nonzero-weight treated observations."
+            )
 
         # Map the effective sample back to original input rows so that
         # sample_mask has length n_input_rows and sum(sample_mask) == nobs.
         kept_row_ids = set(df.loc[effective_sample_mask, "_stataflow_row_id"].values)
         final_sample_mask = [rid in kept_row_ids for rid in range(n_input_rows)]
         nobs_all = len(kept_row_ids)
-        df = df.drop(columns=["_stataflow_row_id"])
+        screened_row_ids = df.pop("_stataflow_row_id").to_numpy()
 
-        # Compute standard errors
-        if cluster:
-            tau_results = self._compute_se(
-                df,
-                tau_results,
-                cluster,
-                control_mask,
-                ever_treated_mask,
-                controls=controls,
-            )
+        # The ado combines all treatment and pretrend influence columns by cluster.
+        scores = self._treatment_cluster_scores(
+            df, tau_results, cluster, control_mask, controls, unitcontrols, timecontrols,
+            normalize=not sum,
+        )
 
         # Build coefficient rows for tau horizons
         coefficients = []
         for tr in tau_results:
             beta = tr["beta"]
-            se = tr.get("std_err", 0.0) or 0.0
+            se = float(np.linalg.norm(scores[tr["name"]]))
             z_stat = beta / se if se > 0 else 0.0
-            p_value = 2 * (1 - norm_dist.cdf(abs(z_stat))) if se > 0 else 1.0
+            p_value = 2 * norm_dist.sf(abs(z_stat)) if se > 0 else 1.0
             ci_low = beta - norm_dist.ppf(1 - alpha / 2) * se if se > 0 else beta
             ci_high = beta + norm_dist.ppf(1 - alpha / 2) * se if se > 0 else beta
 
@@ -466,6 +384,7 @@ class DIDImputation:
                 p_value=p_value,
                 ci_low=ci_low,
                 ci_high=ci_high,
+                is_omitted=tr["dropped"],
             ))
 
         # Extract pretrends coefficients and compute joint F test
@@ -473,75 +392,55 @@ class DIDImputation:
         pretrend_stat = None
         pretrend_df = None
         pretrend_pvalue = None
-        if pretrends > 0 and cov_matrix is not None and col_names is not None:
-            pre_names = [f"_pre_{h}" for h in range(1, pretrends + 1)]
-            try:
-                pre_indices = [col_names.index(n) for n in pre_names]
-            except ValueError:
-                pre_indices = []
-            if pre_indices:
-                beta_full = cov_result_pre.get("beta") if cov_result_pre is not None else cov_result.get("beta")
-                pre_beta = beta_full[pre_indices]
-                pre_se = np.sqrt(np.diag(cov_matrix)[pre_indices])
-                for h in range(1, pretrends + 1):
-                    idx = h - 1
-                    b = pre_beta[idx]
-                    se = pre_se[idx]
-                    z = b / se if se > 0 else 0.0
-                    p = 2 * (1 - norm_dist.cdf(abs(z))) if se > 0 else 1.0
-                    ci_low = b - norm_dist.ppf(1 - alpha / 2) * se if se > 0 else b
-                    ci_high = b + norm_dist.ppf(1 - alpha / 2) * se if se > 0 else b
-                    coefficients.append(CoefficientRow(
-                        name=f"pre{h}",
-                        beta=float(b),
-                        std_err=float(se),
-                        t_stat=z,
-                        p_value=p,
-                        ci_low=ci_low,
-                        ci_high=ci_high,
-                    ))
+        if cov_result_pre is not None:
+            pre_scores = cov_result_pre["scores"]
+            scores = scores.join(pre_scores, how="left").fillna(0.0)
+            pre_beta = cov_result_pre["pre_beta"]
+            pre_cov = pre_scores.to_numpy().T @ pre_scores.to_numpy()
+            pre_se = np.sqrt(np.diag(pre_cov))
+            for h, (b, se) in enumerate(zip(pre_beta, pre_se), start=1):
+                z = b / se if se > 0 else 0.0
+                critical_value = norm_dist.ppf(1 - alpha / 2)
+                coefficients.append(CoefficientRow(
+                    name=f"pre{h}",
+                    beta=float(b),
+                    std_err=float(se),
+                    t_stat=float(z),
+                    p_value=float(2 * norm_dist.sf(abs(z))) if se > 0 else 1.0,
+                    ci_low=float(b - critical_value * se),
+                    ci_high=float(b + critical_value * se),
+                    is_omitted=pretrend_cols[h - 1] not in cov_result_pre["col_names"],
+                ))
 
-                # Joint F test: H0: all pre coefficients = 0
-                if pretrends == 1:
-                    t_val = pre_beta[0] / pre_se[0] if pre_se[0] > 0 else 0.0
-                    f_stat = float(t_val ** 2)
-                    p_value_f = float(2 * (1 - norm_dist.cdf(abs(t_val))) if pre_se[0] > 0 else 1.0)
-                else:
-                    pre_cov = cov_matrix[np.ix_(pre_indices, pre_indices)]
-                    try:
-                        pre_cov_inv = np.linalg.inv(pre_cov)
-                        f_stat = float(pre_beta @ pre_cov_inv @ pre_beta / pretrends)
-                        df_r = df_resid_ctrl if df_resid_ctrl is not None else len(control_mask) - len(pre_indices)
-                        from scipy.stats import f as f_dist
-                        p_value_f = float(1 - f_dist.cdf(f_stat, pretrends, max(df_r, 1)))
-                    except np.linalg.LinAlgError:
-                        f_stat = np.nan
-                        p_value_f = np.nan
+            # This is a clustered F test even when only one lead is requested.
+            restrictions = np.linalg.matrix_rank(pre_cov)
+            df_resid_ctrl = cov_result_pre["df_resid"]
+            if restrictions and df_resid_ctrl > 0:
+                pretrend_stat = float(pre_beta @ np.linalg.pinv(pre_cov) @ pre_beta / restrictions)
+                pretrend_df = float(restrictions)
+                pretrend_pvalue = float(f_dist.sf(pretrend_stat, restrictions, df_resid_ctrl))
                 pretrend_warnings.append(
-                    f"Pretrend joint F-test: F={f_stat:.6f}, p={p_value_f:.6f}, df=({pretrends}, {df_resid_ctrl or 'na'})"
+                    f"Pretrend joint F-test: F={pretrend_stat:.6f}, p={pretrend_pvalue:.6f}, "
+                    f"df=({restrictions}, {df_resid_ctrl})"
                 )
-                pretrend_stat = float(f_stat)
-                pretrend_df = float(pretrends)
-                pretrend_pvalue = float(p_value_f)
 
         # Save estimates and weights if requested
         if saveestimates is not None:
-            self.saveestimates_ = pd.Series(np.nan, index=self.data.index)
-            self.saveestimates_.loc[df.index] = df["_effect"].values
+            effects = np.full(n_input_rows, np.nan)
+            effects[screened_row_ids] = df["_effect"].to_numpy()
+            self.saveestimates_ = pd.Series(effects, index=self.data.index)
 
         if saveweights:
-            self.saveweights_ = pd.DataFrame(index=self.data.index)
-            for tr in tau_results:
-                if not tr.get("dropped", False) and "imputation_weights" in tr:
-                    self.saveweights_[tr["name"]] = pd.Series(
-                        np.nan, index=self.data.index
-                    )
-                    self.saveweights_.loc[df.index, tr["name"]] = tr[
-                        "imputation_weights"
-                    ].values
+            saved = np.full((n_input_rows, len(tau_results)), np.nan)
+            for j, term in enumerate(tau_results):
+                saved[screened_row_ids, j] = 0.0 if term["dropped"] else term["imputation_weights"]
+            self.saveweights_ = pd.DataFrame(
+                saved, columns=[term["name"] for term in tau_results], index=self.data.index
+            )
 
         # Build minimal result schema
         model_info = ModelInfo(
+            family_metadata={"confidence_level": 100 * (1 - alpha)},
             command="did_imputation",
             estimator_family="did_imputation",
             dependent_variable=self.y_var,
@@ -562,12 +461,7 @@ class DIDImputation:
             df_resid=float(nobs_all - 1) if cluster else float(nobs_all),
         )
 
-        # Covariance matrix for all reported coefficients.
-        # Dropped coefficients (std_err == 0) remain in the matrix with zero
-        # variance so that coefficients and variance row_names stay aligned.
-        cov = np.zeros((len(coefficients), len(coefficients)))
-        for i, c in enumerate(coefficients):
-            cov[i, i] = c.std_err ** 2
+        cov = scores.to_numpy().T @ scores.to_numpy()
 
         variance_info = VarianceInfo(
             row_names=[c.name for c in coefficients],
@@ -575,6 +469,10 @@ class DIDImputation:
         )
 
         diagnostics = DiagnosticsInfo(warnings=pretrend_warnings)
+        if suppressed_terms:
+            diagnostics.warnings.append(
+                f"Suppressed treatment effects below minn={minn}: {', '.join(suppressed_terms)}."
+            )
         numeric_horizons = [float(h) for h in horizons if h is not None]
         did_info = DIDInfo(
             aggregation="event" if allhorizons else "simple",
@@ -640,6 +538,24 @@ class DIDImputation:
             provenance=provenance,
         )
 
+    def _predict_untreated(self, df, unit_fe, time_fe, unit_slopes, time_slopes, controls):
+        """Predict untreated outcomes from fitted unit/time intercepts, slopes and controls."""
+        prediction = pd.Series(0.0, index=df.index)
+        for group_var, fixed_effect, slopes in (
+            (self.id_var, unit_fe, unit_slopes),
+            (self.time_var, time_fe, time_slopes),
+        ):
+            group = df[group_var]
+            intercepts = slopes["_intercepts"] if slopes is not None else fixed_effect
+            if intercepts is not None:
+                prediction += group.map(intercepts).astype(float).fillna(0.0)
+            for covariate, coefficients in (slopes or {}).items():
+                if covariate != "_intercepts":
+                    prediction += df[covariate] * group.map(coefficients).astype(float).fillna(0.0)
+        for covariate, coefficient in (controls or {}).items():
+            prediction += df[covariate].astype(float) * coefficient
+        return prediction
+
     def _fit_twfe(
         self,
         df: pd.DataFrame,
@@ -700,15 +616,25 @@ class DIDImputation:
         Returns a dict with:
         - alpha_fe: pd.Series of unit FE (None if unitcontrols present)
         - gamma_fe: pd.Series of time FE (None if timecontrols present)
-        - beta_controls: np.ndarray of global control coefficients (None if no controls)
+        - beta_controls: mapping of retained global control names to coefficients
         - uc_slopes: dict of unitcontrol slopes by variable (None if no unitcontrols)
         - tc_slopes: dict of timecontrol slopes by variable (None if no timecontrols)
         - beta: full coefficient vector (np.ndarray)
-        - cov: variance-covariance matrix (np.ndarray)
-        - col_names: list of column names corresponding to beta/cov
-        - df_resid: residual degrees of freedom
+        - col_names: list of design columns corresponding to beta
+        - scores, pre_beta, df_resid: auxiliary cluster scores, lead estimates
+          and denominator degrees of freedom when pretrends are requested
         """
         ctrl_df = df.loc[control_mask].copy()
+        if pretrend_cols:
+            # The ado specifies keepsingletons only for the main imputation
+            # regression. The auxiliary reghdfe drops singleton FEs recursively.
+            while not ctrl_df.empty:
+                keep = ctrl_df[id_var].duplicated(keep=False) & ctrl_df[time_var].duplicated(keep=False)
+                if keep.all():
+                    break
+                ctrl_df = ctrl_df.loc[keep]
+            if ctrl_df.empty:
+                raise ValueError("No untreated observations remain for the pretrend regression after singleton removal.")
         n_ctrl = len(ctrl_df)
 
         # Collinearity check: controls constant in D==0 subsample
@@ -802,27 +728,41 @@ class DIDImputation:
                     _pretrend_list = [c for c in _pretrend_list if c not in dropped_user]
 
         # Solve via least squares (handles collinearity via minimum-norm)
-        beta = np.linalg.lstsq(X, y, rcond=None)[0]
-
-        # Compute VCE for inference
-        resid = y - X @ beta
-        rank = np.linalg.matrix_rank(X)
-        df_resid = max(n_ctrl - rank, 1)
-        xtx_inv = np.linalg.pinv(X.T @ X)
-        if cluster is not None and cluster in ctrl_df.columns:
-            from stataflow.estimators._vce_utils import compute_cluster_meat
-            meat, cluster_count = compute_cluster_meat(X, resid, ctrl_df[cluster].values)
-            g_adj = cluster_count / (cluster_count - 1) if cluster_count > 1 else 1.0
-            # Stata's did_imputation applies only G/(G-1) for cluster-robust
-            # pretrend SEs, not the (N-1)/(N-k) adjustment used by regress/reghdfe.
-            cov = g_adj * xtx_inv @ meat @ xtx_inv
-        else:
-            sigma2 = np.dot(resid, resid) / df_resid
-            cov = sigma2 * xtx_inv
+        beta, _, rank, _ = np.linalg.lstsq(X, y, rcond=None)
 
         # Extract coefficients
         idx = 0
-        result = {"beta": beta, "cov": cov, "col_names": col_names, "df_resid": df_resid}
+        result = {"beta": beta, "col_names": col_names}
+        if pretrend_cols:
+            # Each row of the pseudoinverse supplies the observation weights
+            # behind that coefficient. Only the pretrend scores enter e(V).
+            residuals = y - X @ beta
+            pre_idx = [col_names.index(name) for name in _pretrend_list]
+            inverse = np.linalg.pinv(X)[pre_idx]
+            cluster_scores = pd.DataFrame(
+                residuals[:, None] * inverse.T, index=ctrl_df.index, columns=_pretrend_list
+            ).groupby(ctrl_df[cluster], observed=True).sum()
+            n_clusters = len(cluster_scores)
+            nested_levels = 0
+            for fe in (id_var, time_var):
+                groups = ctrl_df.groupby(fe, observed=True)[cluster].nunique()
+                if groups.eq(1).all():
+                    nested_levels += len(groups)
+            # The ado uses e(df_m) + e(df_a) from reghdfe: nested absorbed
+            # intercepts are redundant for this clustered correction.
+            effective_rank = max(rank - nested_levels, len(_pretrend_list) + len(_controls_list))
+            df_resid = max(n_ctrl - effective_rank, 1)
+            correction = (n_ctrl - 1) / df_resid
+            if n_clusters > 1:
+                correction *= n_clusters / (n_clusters - 1)
+            cluster_scores *= np.sqrt(correction)
+            result.update({
+                "scores": cluster_scores.reindex(columns=pretrend_cols, fill_value=0.0),
+                "pre_beta": pd.Series(beta[pre_idx], index=_pretrend_list).reindex(
+                    pretrend_cols, fill_value=0.0
+                ).to_numpy(),
+                "df_resid": min(df_resid, n_clusters - 1),
+            })
 
         if unitcontrols is None:
             n_u = unit_dummies.shape[1]
@@ -839,7 +779,8 @@ class DIDImputation:
             for uid in ctrl_df[id_var].unique():
                 uc_slopes["_intercepts"][uid] = beta[idx]
                 idx += 1
-                for z in unitcontrols:
+            for z in unitcontrols:
+                for uid in ctrl_df[id_var].unique():
                     uc_slopes[z][uid] = beta[idx]
                     idx += 1
             result["uc_slopes"] = uc_slopes
@@ -858,165 +799,87 @@ class DIDImputation:
             for tval in ctrl_df[time_var].unique():
                 tc_slopes["_intercepts"][tval] = beta[idx]
                 idx += 1
-                for w in timecontrols:
+            for w in timecontrols:
+                for tval in ctrl_df[time_var].unique():
                     tc_slopes[w][tval] = beta[idx]
                     idx += 1
             result["tc_slopes"] = tc_slopes
 
         if _controls_list:
-            result["beta_controls"] = beta[idx:idx + len(_controls_list)]
-            idx += len(_controls_list)
+            result["beta_controls"] = dict(zip(_controls_list, beta[idx:idx + len(_controls_list)]))
 
         return result
 
+    @staticmethod
+    def _project_control_weights(
+        df, treated_weights, control_mask, id_var, time_var, controls, unitcontrols, timecontrols
+    ):
+        """Balance each target's weights against the untreated imputation design."""
+        blocks = []
+        for fe, slopes in ((id_var, unitcontrols), (time_var, timecontrols)):
+            indicators = pd.get_dummies(df[fe], dtype=float).to_numpy()
+            blocks.append(indicators)
+            for slope in slopes or []:
+                blocks.append(indicators * df[slope].to_numpy(dtype=float)[:, None])
+        if controls:
+            blocks.append(df[controls].to_numpy(dtype=float))
+
+        design = np.column_stack(blocks)
+        # X0' w0 = -X1' w1. One least-squares decomposition serves every target.
+        rhs = -(design.T @ treated_weights)
+        weights = treated_weights.copy()
+        weights[control_mask] = np.linalg.lstsq(design[control_mask].T, rhs, rcond=None)[0]
+        return weights
+
     def _compute_imputation_weights(
-        self,
-        df: pd.DataFrame,
-        effective_mask: pd.Series,
-        control_mask: pd.Series,
-        id_var: str,
-        time_var: str,
-        wtr_values: Optional[pd.Series] = None,
-        controls: Optional[list[str]] = None,
-        max_iter: int = 100000,
-        tol: float = 1e-14,
-    ) -> pd.Series:
-        """
-        Compute imputation weights for standard errors.
-        Returns a Series indexed like df.
-        """
-        # Initialize weights, normalized to sum to 1 over effective_mask
-        w = pd.Series(0.0, index=df.index)
-        if wtr_values is not None:
-            w_vals = wtr_values.loc[effective_mask]
-            w_sum = w_vals.sum()
-            if w_sum > 0:
-                w.loc[effective_mask] = w_vals / w_sum
-            else:
-                w.loc[effective_mask] = 0.0
-        else:
-            n_eff = effective_mask.sum()
-            if n_eff > 0:
-                w.loc[effective_mask] = 1.0 / n_eff
-
-        # Build the imputation weights as the minimum-norm control weights that
-        # (1) are orthogonal to each demeaned control variable,
-        # (2) sum to zero within every unit, and
-        # (3) sum to zero within every time period.
-        # This is a linear least-squares problem on the control subsample; solve
-        # it directly instead of iterating, which avoids the previous slow/
-        # non-converging loop.
-        control_mask_arr = np.asarray(control_mask)
-        control_idx = np.where(control_mask_arr)[0]
-        n_ctrl = len(control_idx)
-        if n_ctrl == 0:
-            return w
-
-        unit_ids = df[id_var].to_numpy()
-        time_vals = df[time_var].to_numpy()
-        unit_unique, unit_inv = np.unique(unit_ids, return_inverse=True)
-        time_unique, time_inv = np.unique(time_vals, return_inverse=True)
-        n_u = len(unit_unique)
-        n_t = len(time_unique)
-
-        rows = []
-        rhs = []
-
-        # Unit-sum constraints
-        rows_u = np.zeros((n_u, n_ctrl))
-        rows_u[unit_inv[control_idx], np.arange(n_ctrl)] = 1.0
-        rows.append(rows_u)
-        unit_sumw = (
-            pd.Series(w.to_numpy(), index=unit_ids)
-            .groupby(level=0)
-            .sum()
-            .reindex(unit_unique, fill_value=0.0)
-            .to_numpy()
+        self, df, effective_mask, control_mask, id_var, time_var, wtr_values=None, controls=None
+    ):
+        """Return imputation weights for a single normalized treatment contrast."""
+        target = np.zeros((len(df), 1))
+        target[effective_mask, 0] = 1.0 if wtr_values is None else wtr_values.loc[effective_mask]
+        total = target.sum()
+        if total:
+            target /= total
+        weights = self._project_control_weights(
+            df, target, control_mask, id_var, time_var, controls, None, None
         )
-        rhs.append(-unit_sumw)
+        return pd.Series(weights[:, 0], index=df.index)
 
-        # Time-sum constraints
-        rows_t = np.zeros((n_t, n_ctrl))
-        rows_t[time_inv[control_idx], np.arange(n_ctrl)] = 1.0
-        rows.append(rows_t)
-        time_sumw = (
-            pd.Series(w.to_numpy(), index=time_vals)
-            .groupby(level=0)
-            .sum()
-            .reindex(time_unique, fill_value=0.0)
-            .to_numpy()
-        )
-        rhs.append(-time_sumw)
-
-        # Orthogonality to demeaned controls
-        for control_var in controls or []:
-            demeaned = df[control_var].to_numpy() - df.loc[control_mask, control_var].mean()
-            rows.append(demeaned[control_idx].reshape(1, -1))
-            rhs.append(np.array([-np.dot(w.to_numpy(), demeaned)]))
-
-        A = np.vstack(rows)
-        b = np.concatenate(rhs)
-
-        # Drop rows with no corresponding control observations (e.g. units that
-        # only appear in the effective treated sample).
-        nonzero = np.abs(A).sum(axis=1) > 0
-        A = A[nonzero]
-        b = b[nonzero]
-
-        x = np.linalg.lstsq(A, b, rcond=None)[0]
-        w.iloc[control_idx] = x
-
-        return w
-
-    def _compute_se(
-        self,
-        df: pd.DataFrame,
-        tau_results: list[dict],
-        cluster_var: str,
-        control_mask: pd.Series,
-        treated_mask: pd.Series,
-        controls: Optional[list[str]] = None,
-    ) -> list[dict]:
-        """Compute cluster-robust standard errors."""
-        for tr in tau_results:
-            if tr.get("dropped", False):
-                tr["std_err"] = 0.0
+    def _treatment_cluster_scores(
+        self, df, tau_results, cluster_var, control_mask, controls, unitcontrols, timecontrols,
+        normalize,
+    ):
+        """Compute the BJS cluster scores using coefficient-specific cell averages."""
+        targets = np.zeros((len(df), len(tau_results)))
+        for j, term in enumerate(tau_results):
+            if term["dropped"]:
                 continue
+            active = term["effective_mask"]
+            weights = df.loc[active, term["weight_col"]].to_numpy(dtype=float)
+            targets[active, j] = weights / weights.sum() if normalize else weights
 
-            effective_mask = tr["effective_mask"]
-            tr["beta"]
+        weights = self._project_control_weights(
+            df, targets, control_mask, self.id_var, self.time_var, controls, unitcontrols, timecontrols
+        )
+        residuals = (df[self.y_var] - df["_Y0"]).to_numpy(dtype=float)
+        influence = weights * residuals[:, None]
+        cells = [df[self.first_treat_var], df[self.time_var]]
+        for j, term in enumerate(tau_results):
+            if term["dropped"]:
+                continue
+            term["imputation_weights"] = pd.Series(weights[:, j], index=df.index)
+            active = term["effective_mask"]
+            # Within each cohort and calendar time the ado centers treatment
+            # effects using observation weight times its cluster's total weight.
+            target = pd.Series(targets[:, j], index=df.index)
+            cluster_total = target.groupby([*cells, df[cluster_var]], observed=True).transform("sum")
+            smart = target * cluster_total
+            numerator = (smart * df["_effect"]).groupby(cells, observed=True).transform("sum")
+            denominator = smart.groupby(cells, observed=True).transform("sum")
+            cell_mean = numerator.div(denominator.where(denominator.ne(0))).fillna(0.0)
+            influence[active, j] -= targets[active, j] * cell_mean[active].to_numpy()
 
-            # Compute imputation weights
-            norm_col = tr.get("norm_col")
-            wtr_values = df[norm_col] if norm_col is not None else None
-            w = self._compute_imputation_weights(
-                df, effective_mask, control_mask, self.id_var, self.time_var,
-                wtr_values=wtr_values,
-                controls=controls,
-            )
-            tr["imputation_weights"] = w
-
-            # Compute residuals
-            resid = pd.Series(np.nan, index=df.index)
-            # Controls: resid = y - Y0
-            resid.loc[control_mask] = (
-                df.loc[control_mask, self.y_var] - df.loc[control_mask, "_Y0"]
-            )
-            # Treated: resid = effect - avgtau, where avgtau is the cell-level
-            # average by (first_treat, time), matching Stata's default avgeffectsby
-            treated_df = df.loc[treated_mask]
-            cell_means = treated_df.groupby([self.first_treat_var, self.time_var])["_effect"].transform("mean")
-            df.loc[treated_mask, "_avgtau"] = cell_means.values
-            resid.loc[treated_mask] = df.loc[treated_mask, "_effect"] - df.loc[treated_mask, "_avgtau"]
-
-            # Cluster-level aggregated influence
-            df["_influence"] = w * resid
-            # Replace NaN with 0 (for observations not in control or treated with effect)
-            df["_influence"] = df["_influence"].fillna(0.0)
-
-            cluster_sums = df.groupby(cluster_var)["_influence"].sum()
-            V = float((cluster_sums ** 2).sum())
-
-            tr["std_err"] = np.sqrt(V) if V >= 0 else 0.0
-
-        return tau_results
+        names = [term["name"] for term in tau_results]
+        return pd.DataFrame(influence, index=df.index, columns=names).groupby(
+            df[cluster_var], observed=True
+        ).sum()

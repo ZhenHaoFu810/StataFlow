@@ -446,6 +446,7 @@ class GLMBase:
         # Build result
         result = ResultSchema()
         result.model = ModelInfo(
+            family_metadata={"confidence_level": 100 * (1 - alpha)},
             command=self._stata_command,
             estimator_family=self._estimator_family,
             dependent_variable=self.y,

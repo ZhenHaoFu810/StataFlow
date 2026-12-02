@@ -1,8 +1,13 @@
-"""Prepare jtrain dataset for DID real-data tests."""
+"""Rebuild the JTRAIN panel from the Wooldridge teaching dataset."""
 
-import pandas as pd
-import wooldridge
+import argparse
 from pathlib import Path
+
+import wooldridge
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--output-dir", type=Path, default=Path(__file__).parent)
+output_dir = parser.parse_args().output_dir
 
 # Load Wooldridge jtrain dataset
 df = wooldridge.data('jtrain')
@@ -13,11 +18,11 @@ first_treat = first_treat.rename(columns={'year': 'first_treat'})
 
 # Merge back
 df = df.merge(first_treat, on='fcode', how='left')
-# Use -1 for never-treated to align with StataFlow/Stata semantics (0 means treated at period 0)
-df['first_treat'] = df['first_treat'].fillna(-1).astype(int)
+# The distributed panel uses 0 for a firm that never received a grant.
+# Convert these zeros to missing before fitting did_imputation.
+df['first_treat'] = df['first_treat'].fillna(0).astype(int)
 
 # Save as Stata .dta
-output_dir = Path(__file__).parent
 output_dir.mkdir(parents=True, exist_ok=True)
 df.to_stata(str(output_dir / 'jtrain_prepared.dta'), write_index=False)
 

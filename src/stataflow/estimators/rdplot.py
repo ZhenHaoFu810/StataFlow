@@ -249,8 +249,8 @@ class RDPlot:
             self.h_l = float(self.c - np.min(x_vals[x_vals < self.c])) if np.any(x_vals < self.c) else 1.0
             self.h_r = float(np.max(x_vals[x_vals >= self.c]) - self.c) if np.any(x_vals >= self.c) else 1.0
 
-    def fit(self):
-        # Data extraction
+    def fit(self) -> dict:
+        """Compute bin summaries and local polynomial curves on both sides of the cutoff."""
         cols = [self.y_var, self.x_var]
         cov_names = []
         if self.covs is not None:

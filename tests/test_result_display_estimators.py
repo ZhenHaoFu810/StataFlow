@@ -45,6 +45,37 @@ def _data() -> pd.DataFrame:
     )
 
 
+
+def test_confidence_level_survives_serialization_and_all_displays() -> None:
+    data = _data()
+    for result in (
+        regress(data, y="y", x=["x"], level=90.5),
+        rdrobust(data, y="y", x="x", h=1.0, level=90.5),
+    ):
+        restored = ResultSchema.from_json(result.to_json())
+        for text in (
+            result.summary(width=100), restored.summary(width=40),
+            result.to_html(), restored._repr_html_(),
+        ):
+            assert "[90.5% conf. interval]" in text
+            assert "[95% conf. interval]" not in text
+        assert "conf. interval" not in result.summary(show_ci=False)
+    assert "[95% conf. interval]" in regress(data, y="y", x=["x"]).summary()
+
+
+def test_empty_result_can_be_displayed() -> None:
+    assert "Coef." in ResultSchema().summary()
+
+
+def test_legacy_result_displays_interval_without_guessing_level() -> None:
+    archive = regress(_data(), y="y", x=["x"], level=90).to_dict()
+    del archive["model"]["family_metadata"]
+    restored = ResultSchema.from_dict(archive)
+    assert "[conf. interval]" in restored.summary(width=100)
+    assert "[conf. interval]" in restored.to_html()
+    assert restored.coefficients[0].ci_low == archive["coefficients"][0]["ci_low"]
+
+
 def test_linear_and_fixed_effects_results_populate_display_contract() -> None:
     data = _data()
     ols = regress(data, y="y", x=["x"])

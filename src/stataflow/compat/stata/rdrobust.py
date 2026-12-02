@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 
+from stataflow.compat.stata._options import reject_unsupported_options
 from stataflow.estimators.rdrobust import RDRobust
 from stataflow.results.result import (
     ResultSchema,
@@ -92,12 +93,7 @@ def rdrobust(
     -------
     ResultSchema
     """
-    if kwargs:
-        # Hard-reject unsupported parameters explicitly
-        unsupported = set(kwargs.keys())
-        raise ValueError(
-            f"Unsupported arguments for rdrobust wrapper: {sorted(unsupported)}"
-        )
+    reject_unsupported_options("rdrobust", kwargs)
 
     model = RDRobust(
         data=data,

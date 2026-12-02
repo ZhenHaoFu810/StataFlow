@@ -24,3 +24,16 @@ def test_import_stata_runner():
     """Verify stata_runner module is importable."""
     from stataflow.stata_runner import StataRunner
     assert StataRunner is not None
+
+
+def test_public_commands_declare_their_result_type():
+    """Keep the typed command surface usable for editors and downstream callers."""
+    from typing import get_type_hints
+
+    from stataflow.compat import stata
+    from stataflow.estimators import CSDID
+    from stataflow.results import ResultSchema
+
+    exceptions = {"csdid": CSDID, "rdplot": dict}
+    for name in stata.__all__:
+        assert get_type_hints(getattr(stata, name))["return"] is exceptions.get(name, ResultSchema), name

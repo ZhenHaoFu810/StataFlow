@@ -6,6 +6,8 @@ from typing import Optional
 
 import numpy as np
 
+from stataflow.results.result import ResultSchema
+from stataflow.compat.stata._options import reject_unsupported_options
 from stataflow.estimators import DIDImputation, EventStudyInteract, CSDID
 
 
@@ -20,7 +22,7 @@ def did_imputation(
     allhorizons: bool = False,
     autosample: bool = False,
     window: Optional[list[int]] = None,
-    minn: Optional[int] = None,
+    minn: Optional[int] = 30,
     controls: Optional[list[str]] = None,
     unitcontrols: Optional[list[str]] = None,
     timecontrols: Optional[list[str]] = None,
@@ -31,7 +33,7 @@ def did_imputation(
     saveweights: bool = False,
     sum: bool = False,
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``did_imputation``.
 
@@ -54,9 +56,11 @@ def did_imputation(
         Stata ado (Borusyak ``did_imputation`` Nov 2023), which rejects
         ``window()``. Use :meth:`DIDImputation.fit` directly for the
         Python-native horizon-filtering extension.
+    minn : int, optional
+        Minimum effective treated sample per effect (default 30). An explicit
+        zero disables suppression of small effective samples.
     """
-    if kwargs:
-        raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")
+    reject_unsupported_options("did_imputation", kwargs)
     if window is not None:
         raise NotImplementedError(
             "window is not supported by the current target Stata did_imputation ado "
@@ -106,7 +110,7 @@ def eventstudyinteract(
     covariates: Optional[list[str]] = None,
     aweight: Optional[str] = None,
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``eventstudyinteract``.
 
@@ -125,8 +129,7 @@ def eventstudyinteract(
         never-treated observations remain zero in every event dummy.
         The horizon ``omit`` is excluded as the reference category.
     """
-    if kwargs:
-        raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")
+    reject_unsupported_options("eventstudyinteract", kwargs)
 
     df = data.copy()
 
@@ -228,8 +231,7 @@ def csdid(
                 f"{option} is a known Stata csdid option but is not implemented."
             )
 
-    if kwargs:
-        raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")
+    reject_unsupported_options("csdid", kwargs)
 
     model = CSDID(
         data=data,

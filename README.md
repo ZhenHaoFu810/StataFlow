@@ -14,29 +14,9 @@
 
 [Installation](#installation) · [Quick Start](#quick-start) · [Validation](#validation) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
 
----
-
-```python
-from stataflow.compat.stata import reghdfe
-
-result = reghdfe(
-    df,
-    y="lwage",
-    x=["exper", "edu"],
-    absorb="firm_id year_id",
-    vce="cluster",
-    cluster="firm_id",
-)
-result.display()
-```
-
----
-
 ## Why StataFlow
 
-StataFlow is for researchers who want Python workflows without giving up the empirical conventions they rely on in Stata. The project is not a generic statistics library: public capabilities have Stata validation across the documented support surface, backed by synthetic cases, public real-data cases, and field-level comparisons.
-
-The current release covers 14 Stata-style commands.
+StataFlow lets researchers fit models in Python with familiar Stata commands and inspect coefficients, standard errors, and the rows used for estimation. Its 14 estimation commands are checked against Stata 17 on documented combinations of options using synthetic and public datasets.
 
 ## Features
 
@@ -54,66 +34,49 @@ The current release covers 14 Stata-style commands.
 
 ## Installation
 
+StataFlow requires Python 3.10 or later. Models run in Python without a Stata license. Install the latest stable release from PyPI with pip.
+
 ```bash
-pip install StataFlow
+python -m pip install StataFlow
 ```
 
-StataFlow requires Python 3.10 or later. The current release is tested on Python 3.10-3.14. Core dependencies are NumPy, pandas, SciPy, scikit-learn, and PyYAML.
+To run the examples and tests for 1.4.0, install the 1.4.0 source checkout from the directory containing `pyproject.toml`.
+
+```bash
+python -m pip install -e ".[dev]"
+```
+
+**Upgrading from 1.3.1.** In 1.4.0, `did_imputation` requires 30 effective treated observations per effect by default. With equal weights this is the number of imputable treated observations. With unequal weights a few large weights can reduce the effective sample below 30 even when there are more than 30 rows. Set `minn=0` to disable this filter or specify a positive integer to set your own minimum. Updated standard errors and covariances still apply. PPML sample selection and BJS intervals with unit-specific slopes have also changed. [1.4.0 changes](CHANGELOG.md#140---2026-12-02) · [Effective-sample rule](docs/adr/ADR-0007-did-imputation-effective-sample.md)
 
 ## Quick Start
 
 ### Stata-Compatible API
 
+This regression estimates the association between experience and wages using six observations and robust standard errors.
+
 ```python
-from stataflow.compat.stata import regress, reghdfe, logit, ivregress_2sls, ppmlhdfe
+import pandas as pd
+from stataflow.compat.stata import regress
 
-# OLS with robust standard errors
-result = regress(df, y="wage", x=["edu", "exper"], vce="robust")
+df = pd.DataFrame({
+    "experience": [1, 2, 3, 4, 5, 6],
+    "wage": [12.0, 14.5, 14.0, 18.0, 19.5, 21.0],
+})
+result = regress(df, y="wage", x=["experience"], vce="robust")
 result.display()
-
-# High-dimensional fixed effects
-result = reghdfe(
-    df,
-    y="wage",
-    x=["edu", "exper"],
-    absorb="firm_id year_id",
-    vce="cluster",
-    cluster="industry",
-)
-
-# Logit
-result = logit(df, y="inlf", x=["nwifeinc", "educ", "exper"])
-result.display()
-
-# 2SLS with robust VCE
-result = ivregress_2sls(
-    df,
-    y="lwage",
-    x_exog=["educ"],
-    x_endog=["exper"],
-    instruments=["age", "kidslt6"],
-    vce="robust",
-)
-
-# PPML with high-dimensional fixed effects
-result = ppmlhdfe(
-    df,
-    y="trade",
-    x=["lndist", "contig", "fta"],
-    absorb=["exporter", "importer", "year"],
-    vce="cluster",
-    cluster="exporter",
-)
 ```
+
+For high-dimensional fixed effects with clustered errors, run `python examples/demo_reghdfe.py` from a source checkout. Other examples cover instrumental variables, binary and count outcomes, DID, and RD. [Runnable examples](examples/README.md)
 
 ### Native Python API
 
-```python
-from stataflow import OLS, AbsorbingOLS, Logit
+The native API returns the same regression result and lets you retain the fitted estimator.
 
-model = OLS(data=df, y="wage", x=["edu", "exper"])
+```python
+from stataflow import OLS
+
+model = OLS(data=df, y="wage", x=["experience"])
 result = model.fit(vce="robust")
-result.display()
 ```
 
 ### Working with Results
@@ -141,11 +104,9 @@ See the [Command Support Matrix](docs/command-support-matrix/README.md) and [Kno
 
 ## Validation
 
-The table below is the estimator-validation snapshot frozen in July 2026; the
-actual comparison environment was Stata 17. It is the current numerical
-baseline for the estimator and inference behavior covered by the snapshot. The
-snapshot reports the coefficient and standard-error comparisons below;
-display-only result fields introduced in 1.3.0 are outside its scope.
+The 1.4.0 checks on 2026-12-02 passed **559/559** ordinary tests and **20/20** live Stata 17 cases across all 14 estimation commands. All nine examples ran on Windows with Python 3.11.7. The validation report also records how Stata solver settings affect near-zero interval endpoints on EZUNEM. [Validation methods, precision limits and reproduction steps](VALIDATION.md)
+
+The table below preserves the July 2026 release snapshot of coefficient and standard-error comparisons.
 
 Relative deviation is `|Python - Stata| / max(|Stata|, 1e-15)`.
 
@@ -158,9 +119,8 @@ Relative deviation is `|Python - Stata| / max(|Stata|, 1e-15)`.
 | RD | `rdrobust` | 3/3 | 9.23e-8 | 2.96e-8 |
 | **Total** | **14 public estimation commands** | **40/40** | **2.48e-7** | **2.25e-7** |
 
-Full local Stata validation checks: `856 passed, 12 skipped`. The public,
-self-contained suite passes `10/10` reproducible validation cases with Stata
-17. The values above are stored in
+The July 2026 release recorded `856 passed, 12 skipped` in local Stata checks
+and `10/10` in the public suite. The historical values above are stored in
 [`evidence-summary.json`](research/results/validation/evidence-summary.json).
 The maxima above apply only to the July 2026 release snapshot. Documented
 numerical differences and paths outside this aggregate scope are listed in
@@ -179,10 +139,10 @@ numerical differences and paths outside this aggregate scope are listed in
 
 ```bash
 # Unit and integration tests
-pytest tests/ -v
+python -m pytest tests/ -v --ignore=tests/stata_validation
 
 # Reproducible Stata validation cases (require local Stata 17)
-pytest tests/stata_validation/ -v -s
+python -m pytest tests/stata_validation/ -v -s
 ```
 
 ## Community

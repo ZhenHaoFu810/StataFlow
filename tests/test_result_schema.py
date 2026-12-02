@@ -276,6 +276,32 @@ def test_result_schema_validate():
             ResultSchema.from_dict(invalid)
 
 
+
+def test_result_dictionary_is_an_independent_snapshot():
+    """Editing an export or a caller-owned input must preserve the fitted result."""
+    source = _valid_result_dict()
+    result = ResultSchema.from_dict(source)
+    snapshot = result.to_dict()
+    snapshot["variance"]["values"][0][0] = -99
+    snapshot["sample"]["sample_mask"].clear()
+    assert result.variance.values[0][0] == 0.01
+    assert result.sample.sample_mask == [True, True, True, False, False]
+
+    source["variance"]["row_names"][0] = "changed after import"
+    assert result.variance.row_names == ["a", "b"]
+
+
+@pytest.mark.parametrize("invalid", [
+    {"variance": {"row_names": ["a", "b"], "values": []}},
+    {"coefficients": [], "variance": {"row_names": ["ghost"], "values": []}},
+    {"sample": {"nobs": 3, "n_input_rows": 0, "sample_mask": []}},
+])
+def test_deserialization_rejects_inconsistent_empty_sections(invalid):
+    """An empty matrix or mask must agree with its declared dimensions."""
+    with pytest.raises(ValueError):
+        ResultSchema.from_dict({**_valid_result_dict(), **invalid})
+
+
 def _capture_display(obj) -> str:
     """Capture the complete display() text of a result or fitted model."""
     buf = io.StringIO()

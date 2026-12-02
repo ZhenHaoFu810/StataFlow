@@ -17,9 +17,12 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import shutil
+import subprocess
+import sys
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Optional
 
 
@@ -66,7 +69,7 @@ class StataResult:
     @property
     def succeeded(self) -> bool:
         """Whether both the process and the Stata do-file completed normally."""
-        return self.exit_code == 0 and self.stata_return_code is None
+        return self.exit_code == 0 and self.stata_return_code is None and self.error_message is None
 
 
 _STATA_TERMINAL_RETURN_CODE = re.compile(r"^r\((\d+)\);$")
@@ -148,7 +151,7 @@ def find_stata_executable(custom_path: Optional[str] = None) -> str:
 
 class StataRunner:
     """
-    Minimal Stata runner for Phase 0.
+    Run Stata 17 do-files in batch mode and collect their logs.
     
     Generates .do files, executes them, and collects output.
     """
@@ -191,8 +194,8 @@ class StataRunner:
         """
         Run a Stata .do file using non-interactive mode.
 
-        Uses: cmd /c "cd /d <output_dir> && StataMP-64.exe /e do <do_file>"
-        Output files (.log) are written automatically by Stata in output_dir.
+        Stata writes its batch log beside the generated do-file. A missing or
+        empty log produces an unsuccessful result even if the process exits zero.
 
         Args:
             do_content: Content of the .do file.
@@ -204,31 +207,16 @@ class StataRunner:
         Returns:
             StataResult with exit code and log content.
         """
-        import time
-
-        if output_dir:
-            output_dir = os.path.abspath(output_dir)
-            os.makedirs(output_dir, exist_ok=True)
-        else:
-            # Default to project stata/output directory
-            output_dir = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))),
-                "stata", "output"
-            )
-            os.makedirs(output_dir, exist_ok=True)
-
-        # Use unique filenames to avoid cloud-synced directory locking issues.
-        timestamp = int(time.time() * 1000)
-        do_file = os.path.join(output_dir, f"run_{timestamp}.do")
-        with open(do_file, "w", encoding="utf-8") as f:
-            f.write(do_content)
-
-        stata_log_file = do_file.replace(".do", ".log")
-        stata_args = self._build_stata_args(do_file)
+        directory = Path(output_dir).resolve() if output_dir else Path(__file__).resolve().parents[3] / "stata/output"
+        directory.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile("w", encoding="utf-8", dir=directory, prefix="run_", suffix=".do", delete=False) as script:
+            script.write(do_content)
+        log_path = Path(script.name).with_suffix(".log")
+        stata_args = self._build_stata_args(script.name)
 
         try:
             startupinfo = None
-            if os.name == "nt":
+            if sys.platform == "win32":
                 startupinfo = subprocess.STARTUPINFO()
                 startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 startupinfo.wShowWindow = 0
@@ -240,18 +228,15 @@ class StataRunner:
                 timeout=timeout,
                 encoding="utf-8",
                 errors="replace",
-                cwd=output_dir,
+                cwd=str(directory),
                 startupinfo=startupinfo,
                 shell=False,
             )
 
-            log_content = None
-            if os.path.exists(stata_log_file):
-                with open(stata_log_file, "r", encoding="utf-8", errors="replace") as f:
-                    log_content = f.read()
+            log_content = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else None
 
             stata_return_code = _parse_stata_return_code(log_content)
-            error_message = result.stderr if result.returncode != 0 else None
+            error_message = None
             if stata_return_code is not None:
                 error_message = (
                     f"Stata do-file terminated with r({stata_return_code}); "
@@ -259,11 +244,15 @@ class StataRunner:
                 )
                 if raise_on_stata_error:
                     raise StataExecutionError(error_message)
+            elif result.returncode != 0:
+                error_message = result.stderr or f"Stata exited with process code {result.returncode}."
+            elif not (log_content and log_content.strip()):
+                error_message = f"Stata exited without a readable batch log at {log_path}."
 
             return StataResult(
                 exit_code=result.returncode,
                 stata_return_code=stata_return_code,
-                log_file=stata_log_file if os.path.exists(stata_log_file) else None,
+                log_file=str(log_path) if log_content is not None else None,
                 output_content=log_content,
                 error_message=error_message,
             )
@@ -271,9 +260,7 @@ class StataRunner:
             raise StataExecutionError(
                 f"Stata execution timed out after {timeout}s"
             ) from exc
-        except StataExecutionError:
-            raise
-        except Exception as exc:
+        except OSError as exc:
             raise StataExecutionError(
                 f"Unexpected error while running Stata: {exc}"
             ) from exc

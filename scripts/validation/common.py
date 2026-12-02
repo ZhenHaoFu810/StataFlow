@@ -13,23 +13,33 @@ FAMILY_TESTS = {
         "tests/stata_validation/test_builtin_commands.py::test_regress_robust",
         "tests/stata_validation/test_builtin_commands.py::test_xtreg_fe_robust",
         "tests/stata_validation/test_builtin_commands.py::test_areg_cluster",
+        "tests/stata_validation/test_additional_paths.py::test_analytic_weights_and_listwise_deletion",
+        "tests/stata_validation/test_additional_paths.py::test_unbalanced_within_regression",
     ],
     "hdfe": [
         "tests/stata_validation/test_community_commands.py::test_reghdfe_cluster",
+        "tests/stata_validation/test_additional_paths.py::test_ppmlhdfe_exposure",
     ],
     "iv": [
         "tests/stata_validation/test_builtin_commands.py::test_ivregress_2sls_robust",
+        "tests/stata_validation/test_additional_paths.py::test_ivregress_cluster",
+        "tests/stata_validation/test_additional_paths.py::test_ivreghdfe_nested_cluster",
     ],
     "glm": [
         "tests/stata_validation/test_builtin_commands.py::test_logit_robust",
         "tests/stata_validation/test_builtin_commands.py::test_poisson_robust",
+        "tests/stata_validation/test_additional_paths.py::test_probit_robust_likelihood",
+        "tests/stata_validation/test_additional_paths.py::test_poisson_cluster",
     ],
     "did": [
         "tests/stata_validation/test_community_commands.py::test_did_imputation_calendar_cohort",
         "tests/stata_validation/test_community_commands.py::test_csdid_calendar_cohort",
+        "tests/stata_validation/test_additional_paths.py::test_eventstudyinteract_cluster",
+        "tests/stata_validation/test_additional_paths.py::test_weighted_did_cross_period_covariance",
     ],
     "rd": [
         "tests/stata_validation/test_community_commands.py::test_rdrobust_fixed_bandwidth",
+        "tests/stata_validation/test_additional_paths.py::test_rdrobust_repeated_running_values",
     ],
 }
 

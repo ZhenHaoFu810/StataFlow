@@ -2,13 +2,9 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest stable release line. Older lines do
-not receive security backports.
-
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.3.x   | :white_check_mark: |
-| < 1.3   | :x:                |
+Security fixes are applied to the latest stable release line listed on PyPI.
+When 1.4.0 is published, security fixes move from the 1.3.x line to the 1.4.x
+line. Older lines do not receive security backports. [StataFlow on PyPI](https://pypi.org/project/StataFlow/)
 
 ## Reporting a Vulnerability
 

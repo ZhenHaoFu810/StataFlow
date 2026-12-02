@@ -23,7 +23,7 @@ result = regress(data, y="depvar", x=["x1", "x2"], vce="robust")
 | `cluster` | `str` or `list[str]` | Cluster variable(s). Single `str` for one-way; list of two `str` for two-way clustering (requires `vce="cluster"`) |
 | `aweight` | `str` | Variable name for analytical weights |
 | `noconstant` | `bool` | Drop constant term |
-| `level` | `int` | Confidence level (default 95) |
+| `level` | numeric | Confidence percentage, 10 through 99.99 with up to two decimal places (default 95). [Option details](../adr/ADR-0008-command-option-validation.md) |
 | `missing` | `str` | `"drop"` only |
 
 ## Supported Result Fields

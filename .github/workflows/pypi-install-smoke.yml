@@ -6,7 +6,7 @@ on:
       expected_version:
         description: Expected stable StataFlow version on PyPI
         required: true
-        default: "1.3.1"
+        default: "1.4.0"
 
 jobs:
   install:

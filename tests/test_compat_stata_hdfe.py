@@ -379,6 +379,64 @@ def test_ppmlhdfe_default_drops_zero_outcome_fe_groups():
     assert all(np.isfinite(row.beta) for row in result.coefficients)
 
 
+@pytest.mark.parametrize("offset_option", [None, "offset", "exposure"])
+def test_ppmlhdfe_preserves_input_rows_through_fe_separation(offset_option):
+    """Row labels, incomplete data and separated groups can coexist."""
+    data = _make_ppml_data(n=120, seed=7123)
+    data["firm"] = np.repeat(np.arange(10), 12)
+    data.loc[data.firm.eq(0), "y"] = 0
+    data.loc[19, "x1"] = np.nan
+    data["p"] = 1 + (np.arange(len(data)) % 3)
+    data["exposure"] = np.exp(data.x2 / 5)
+    data.loc[24, "exposure"] = np.nan
+    data["offset"] = np.log(data.exposure)
+    data.index = np.tile(np.arange(60), 2)
+    keep = data.firm.ne(0) & data.x1.notna()
+    options = {}
+    if offset_option is not None:
+        options[offset_option] = offset_option
+        keep &= data[offset_option].notna()
+
+    expected = ppmlhdfe(
+        data.loc[keep].reset_index(drop=True), "y", ["x1"], absorb=["firm"],
+        pweight="p", **options,
+    )
+    result = ppmlhdfe(data, "y", ["x1"], absorb=["firm"], pweight="p", **options)
+
+    assert result.sample.n_input_rows == len(data)
+    np.testing.assert_array_equal(result.sample.sample_mask, keep)
+    assert result.sample.nobs == int(keep.sum())
+    np.testing.assert_allclose(
+        [row.beta for row in result.coefficients], [row.beta for row in expected.coefficients],
+    )
+    np.testing.assert_allclose(result.variance.values, expected.variance.values)
+    assert "Separation observations dropped: 12" in result.diagnostics.warnings
+    if offset_option is not None:
+        # Stata 17 ppmlhdfe with exposure(exposure) and [pw=p].
+        slope = next(row for row in result.coefficients if row.name == "x1")
+        np.testing.assert_allclose(
+            [slope.beta, slope.std_err], [0.059447309058969736, 0.06871496491765332],
+            rtol=1e-6, atol=0,
+        )
+
+
+def test_ppmlhdfe_repeated_fit_rescreens_original_rows():
+    data = _make_ppml_data(n=120, seed=7123)
+    data["firm"] = np.repeat(np.arange(10), 12)
+    data.loc[data.firm.eq(0), "y"] = 0
+    data["region"] = data.firm.astype(float)
+    data.loc[20, "region"] = np.nan
+    model = PPMLHDFE(data, "y", ["x1"], absorb=["firm"])
+
+    first = model.fit(vce="cluster", cluster="region")
+    second = model.fit()
+    assert first.sample.nobs == 107
+    assert second.sample.nobs == 108
+    assert first.sample.n_input_rows == second.sample.n_input_rows == len(data)
+    assert not first.sample.sample_mask[20]
+    assert second.sample.sample_mask[20]
+
+
 def test_ppmlhdfe_nonconvergence_raises_instead_of_returning_result():
     """An exhausted IRLS iteration budget must be a hard estimation failure."""
     df = _make_ppml_data(n=150, seed=20260615)

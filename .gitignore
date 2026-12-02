@@ -25,6 +25,7 @@ QWEN.md
 .pytest_cache/
 .coverage
 htmlcov/
+research/results/validation/*-runner.json
 
 # Stata temporary files (tests generate these dynamically; do not track realdata_*.log)
 *.dta

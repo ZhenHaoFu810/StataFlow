@@ -126,6 +126,32 @@ def test_xtreg_fe_delegation():
         assert np.isclose(c.beta, d.beta, rtol=1e-10)
 
 
+@pytest.mark.parametrize("fe_name, string_cluster", [("id", True), ("_y", False)])
+def test_xtreg_fe_only_demeans_model_variables(fe_name, string_cluster):
+    """Identifier labels must never enter the numeric within transformation."""
+    data = _make_fe_data(n=100, seed=148)
+    data["cluster_code"] = (data.id // 2).astype(float)
+    data.loc[5, "cluster_code"] = np.nan
+    expected = xtreg_fe(data, "y", ["x1", "x2"], fe="id", vce="cluster", cluster="cluster_code")
+    data = data.rename(columns={"id": fe_name})
+    if string_cluster:
+        data["cluster_code"] = data.cluster_code.map(lambda x: f"region-{int(x)}", na_action="ignore")
+
+    result = xtreg_fe(data, "y", ["x1", "x2"], fe=fe_name, vce="cluster", cluster="cluster_code")
+    assert result.sample.sample_mask == expected.sample.sample_mask
+    assert result.sample.nobs == 99
+    # Stata 17 xtreg, fe vce(cluster region) on the same 99 observations.
+    slope = next(row for row in result.coefficients if row.name == "x1")
+    np.testing.assert_allclose(
+        [slope.beta, slope.std_err], [-0.08989204347797262, 0.11335232440865833],
+        rtol=1e-6, atol=0,
+    )
+    np.testing.assert_allclose(
+        [row.beta for row in result.coefficients], [row.beta for row in expected.coefficients],
+    )
+    np.testing.assert_allclose(result.variance.values, expected.variance.values)
+
+
 def test_xtreg_fe_defaults_to_stata_constant_reporting():
     """The compatibility wrapper reports ``_cons`` unless explicitly disabled."""
     df = _make_fe_data()

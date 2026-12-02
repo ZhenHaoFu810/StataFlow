@@ -152,7 +152,7 @@ def test_did_imputation_calendar_cohort_nonzero():
         time="time",
         first_treat="first_treat",
         allhorizons=True,
-        autosample=True,
+        autosample=True, minn=0,  # 20 treated units per event in this coding fixture.
     )
     assert res.sample.nobs > 0
     assert res.coefficients
@@ -191,7 +191,7 @@ def test_did_imputation_allows_skipped_calendar_period_in_cohort():
     y = 1.0 + 1.2 * treat.astype(float) + rng.normal(size=len(units))
     df = pd.DataFrame({"id": units, "time": time, "y": y, "first_treat": first_treat})
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat", allhorizons=True
+        df, y="y", id="id", time="time", first_treat="first_treat", allhorizons=True, minn=0
     )
     assert res.sample.nobs > 0
     assert any(np.isfinite(c.beta) for c in res.coefficients)
@@ -575,11 +575,11 @@ def test_did_imputation_sample_mask_nobs_consistency():
         "id": [0, 0, 1, 1, 2],
         "time": [0, 1, 0, 1, 1],
         "y": [1.0, 1.0, 1.0, 1.0, 2.0],
-        "first_treat": [np.nan, np.nan, np.nan, np.nan, 1],
+        "first_treat": [np.nan, np.nan, 1, 1, 1],
     })
     res = did_imputation(
         df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=True,
+        autosample=True, minn=0,  # Unit 1 contributes one imputable treated row.
     )
     assert len(res.sample.sample_mask) == len(df)
     assert sum(res.sample.sample_mask) == res.sample.nobs == 4
@@ -594,7 +594,7 @@ def test_did_imputation_first_treat_missing_is_never_treated():
         "first_treat": [np.nan, np.nan, 0, 0, -1, -1, 1, 1],
     })
     model = DIDImputation(df, y="y", id="id", time="time", first_treat="first_treat")
-    res = model.fit(autosample=True, saveestimates="effect")
+    res = model.fit(autosample=True, saveestimates="effect", minn=0)
 
     never_treated = df["first_treat"].isna()
     assert model.saveestimates_[never_treated].isna().all()
@@ -615,7 +615,7 @@ def test_did_imputation_first_treat_missing_never_treated():
     })
     res = did_imputation(
         df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=True,
+        autosample=True, minn=0,
     )
     # Rows 4 and 5 (id 2) have missing first_treat and are kept as never-treated.
     missing_rows = df["first_treat"].isna()
@@ -633,7 +633,7 @@ def test_did_imputation_negative_zero_time_values():
     })
     res = did_imputation(
         df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=True,
+        autosample=True, minn=0,
     )
     # id=0 is never-treated; id=1 is treated at time 1.
     assert len(res.coefficients) > 0
@@ -1282,7 +1282,7 @@ def test_did_imputation_hetby_basic():
 
     res = did_imputation(
         df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=True, hetby="group",
+        autosample=True, hetby="group", minn=0,
     )
 
     # Should have coefficients for each group
@@ -1425,12 +1425,12 @@ def test_did_imputation_sum_option():
     # With sum=True (no normalization)
     res_sum = did_imputation(
         df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=False, wtr="w", sum=True,
+        autosample=False, wtr="w", sum=True, minn=0,
     )
     # With default (normalized weights)
     res_norm = did_imputation(
         df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=False, wtr="w", sum=False,
+        autosample=False, wtr="w", sum=False, minn=0,
     )
 
     # Sum and normalized should differ
