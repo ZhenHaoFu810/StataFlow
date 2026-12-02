@@ -14,29 +14,9 @@
 
 [安装](#安装) · [快速开始](#快速开始) · [验证](#验证状态) · [文档](#文档) · [参与贡献](CONTRIBUTING.md)
 
----
-
-```python
-from stataflow.compat.stata import reghdfe
-
-result = reghdfe(
-    df,
-    y="lwage",
-    x=["exper", "edu"],
-    absorb="firm_id year_id",
-    vce="cluster",
-    cluster="firm_id",
-)
-result.display()
-```
-
----
-
 ## 项目定位
 
-StataFlow 面向希望在 Python 中复现 Stata 实证工作流的研究者。它不是泛化的统计库；公开能力在已记录的支持范围内经过 Stata 字段级验证，并以合成样例和公开真实数据样例为证据。
-
-当前稳定版本覆盖 14 个 Stata 风格命令。
+StataFlow 让研究者在 Python 中使用熟悉的 Stata 命令拟合模型，查看系数、标准误和进入估计的观测。项目覆盖 14 个估计命令，已在合成数据和公开真实数据上按文档所列的选项组合与 Stata 17 逐字段对照。
 
 ## 功能概览
 
@@ -53,66 +33,49 @@ StataFlow 面向希望在 Python 中复现 Stata 实证工作流的研究者。�
 
 ## 安装
 
+已发行的 1.3.1 在 Python 3.10–3.14 上通过测试，可用 pip 从 PyPI 安装。模型在 Python 中运行，无需 Stata 许可证。
+
 ```bash
-pip install StataFlow
+python -m pip install "StataFlow==1.3.1"
 ```
 
-StataFlow 要求 Python 3.10 或更高版本；当前版本经过 Python 3.10-3.14 测试。核心依赖包括 NumPy、pandas、SciPy、scikit-learn 和 PyYAML。
+要使用本次尚未发布的修复并运行下文的示例和测试，请进入这份源码中含 `pyproject.toml` 的目录，用以下命令安装。
+
+```bash
+python -m pip install -e ".[dev]"
+```
+
+**从 1.3.1 迁移。** 当前源码的加权 `did_imputation` 默认要求每项效应至少有 30 个有效处理观测。若需保留低于该门槛的估计，请显式传入 `minn=0`。本次还修正了 PPML 估计样本筛选以及含单位特定斜率的 BJS 置信区间。[更新记录](CHANGELOG.md#unreleased) · [有效样本规则](docs/adr/ADR-0007-did-imputation-effective-sample.md)
 
 ## 快速开始
 
 ### Stata 兼容 API
 
+下面用六条观测拟合 OLS 回归，并报告稳健标准误。
+
 ```python
-from stataflow.compat.stata import regress, reghdfe, logit, ivregress_2sls, ppmlhdfe
+import pandas as pd
+from stataflow.compat.stata import regress
 
-# OLS + robust 标准误
-result = regress(df, y="wage", x=["edu", "exper"], vce="robust")
+df = pd.DataFrame({
+    "experience": [1, 2, 3, 4, 5, 6],
+    "wage": [12.0, 14.5, 14.0, 18.0, 19.5, 21.0],
+})
+result = regress(df, y="wage", x=["experience"], vce="robust")
 result.display()
-
-# 高维固定效应
-result = reghdfe(
-    df,
-    y="wage",
-    x=["edu", "exper"],
-    absorb="firm_id year_id",
-    vce="cluster",
-    cluster="industry",
-)
-
-# Logit
-result = logit(df, y="inlf", x=["nwifeinc", "educ", "exper"])
-result.display()
-
-# 2SLS + robust VCE
-result = ivregress_2sls(
-    df,
-    y="lwage",
-    x_exog=["educ"],
-    x_endog=["exper"],
-    instruments=["age", "kidslt6"],
-    vce="robust",
-)
-
-# PPML + 高维固定效应
-result = ppmlhdfe(
-    df,
-    y="trade",
-    x=["lndist", "contig", "fta"],
-    absorb=["exporter", "importer", "year"],
-    vce="cluster",
-    cluster="exporter",
-)
 ```
+
+在源码目录运行 `python examples/demo_reghdfe.py`，可以试用带聚类标准误的高维固定效应回归。其余示例覆盖工具变量、二元与计数模型、双重差分和断点回归。[可运行示例](examples/README.md)
 
 ### Python 原生 API
 
-```python
-from stataflow import OLS, AbsorbingOLS, Logit
+原生 API 返回相同的回归结果，并可保留拟合后的估计器。
 
-model = OLS(data=df, y="wage", x=["edu", "exper"])
+```python
+from stataflow import OLS
+
+model = OLS(data=df, y="wage", x=["experience"])
 result = model.fit(vce="robust")
-result.display()
 ```
 
 ### 查看结果
@@ -140,9 +103,9 @@ html = result.to_html()                 # 用于报告或 Notebook 的安全 HTM
 
 ## 验证状态
 
-下表是 2026 年 7 月冻结的估计器验证快照，实际对照环境为 Stata 17。该快照
-是其所覆盖估计与推断行为的当前数值对照基线。快照报告下表中的系数和标准误
-对照，不涵盖 1.3.0 新增的纯展示结果字段。
+2026 年 12 月 2 日，开发版源码通过 **559/559** 项常规测试和 **20/20** 项 Stata 17 现场对照，覆盖全部 14 个估计命令。9 个示例均在 Windows、Python 3.11.7 环境中运行通过。[验证方法与复跑步骤](docs/validation/README.zh-CN.md)
+
+下表保留 2026 年 7 月发行时的系数与标准误验证快照。
 
 相对偏差定义为
 `|Python - Stata| / max(|Stata|, 1e-15)`。
@@ -157,7 +120,7 @@ html = result.to_html()                 # 用于报告或 Notebook 的安全 HTM
 | **合计** | **14 个公开估计命令** | **40/40** | **2.48e-7** | **2.25e-7** |
 
 2026 年 7 月发行时，本地 Stata 验证为 `856 passed, 12 skipped`，公开套件通过
-`10/10` 个用例。当前开发版的公开验证已扩至 20 个用例，覆盖 14 个估计命令。历史数值存储在
+`10/10` 个用例。历史数值存储在
 [`evidence-summary.json`](research/results/validation/evidence-summary.json) 中。
 上述最大偏差仅适用于 2026 年 7 月冻结的发布验证快照。已记录的数值差异及
 不在该聚合范围内的路径见[已知问题](docs/release/known-issues.md)。
@@ -178,7 +141,7 @@ html = result.to_html()                 # 用于报告或 Notebook 的安全 HTM
 python -m pytest tests/ -v --ignore=tests/stata_validation
 
 # 可复现 Stata 验证用例（需要本地 Stata 17）
-pytest tests/stata_validation/ -v -s
+python -m pytest tests/stata_validation/ -v -s
 ```
 
 ## 社区

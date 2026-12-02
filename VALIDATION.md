@@ -2,22 +2,23 @@
 
 [简体中文](docs/validation/README.zh-CN.md)
 
-The table below is the estimator-validation snapshot frozen in July 2026. It
-is the current numerical baseline for the estimator and inference behavior
-covered by the snapshot. The actual comparison environment was Stata 17. Each
-supported path is
-exercised on the same data in Stata and Python, then compared field by field.
-Evidence combines controlled synthetic cases with public real-data cases;
-community commands are described only for their implemented subsets.
+## Development source checked on 2026-12-02
 
-The snapshot covers the coefficient and standard-error comparisons reported
-below. Display-only result fields introduced in 1.3.0 are outside its scope.
+The development source passed these checks on Windows with Python 3.11.7 and Stata 17 MP. Install the checkout with `python -m pip install -e ".[dev]"` to reproduce them.
+
+| Check | Result | What it exercises |
+|---|---:|---|
+| Ordinary Python suite | 559/559 | Estimation, output, option errors, and regressions using saved Stata reference values. Local runner tests also executed on this machine. |
+| Live Stata 17 suite | 20/20 | Numerical comparisons on the same generated data across all 14 estimation commands. |
+| Runnable examples | 9/9 | End-to-end calls through the public APIs, including display and postestimation. |
+
+For instance, the ordinary suite tests weighted DID on 432 candidate JTRAIN plant-years, including the 382 retained rows and the full two-period covariance matrix. The live suite checks six event periods and all 36 covariance entries on a separate synthetic panel. [JTRAIN regression test](tests/test_did_imputation_covariance.py) · [Live cases and solver settings](docs/validation/reproducible-validation.md)
+
+A separate real-data check compared five BJS unit-slope effects on 176 EZUNEM observations. With the reference ado's default settings, 15 of 20 coefficients, standard errors and 90% interval endpoints met the `1e-6` relative tolerance. With double precision and tighter weight iteration, 18 of 20 passed. Two upper endpoints near zero still differed by up to `6.34e-6` in relative terms. All 20 passed only after tightening the first-stage fixed-effect solver in a diagnostic copy of the ado.
 
 ## July 2026 Snapshot
 
-The release scope below is frozen as of July 2026. It is a release evidence
-snapshot, not a claim that every option accepted by the corresponding Stata
-command has been reproduced.
+The following values describe the July 2026 release tests on controlled synthetic and public real-data cases. They summarize the reported coefficients and standard errors for the options exercised at the time.
 
 Relative deviation is:
 
@@ -64,7 +65,7 @@ Documented numerical or architectural exceptions are described in the
 Users with Stata 17 can run the 20 self-contained public cases covering all 14 estimation commands:
 
 ```bash
-pytest tests/stata_validation/ -v -s
+python -m pytest tests/stata_validation/ -v -s
 ```
 
 The suite creates deterministic synthetic data and Stata input files at run

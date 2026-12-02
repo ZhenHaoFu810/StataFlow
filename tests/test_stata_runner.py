@@ -1,6 +1,9 @@
 """Tests for StataRunner - smoke tests for Stata execution."""
 
 import os
+import subprocess
+import sys
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +16,22 @@ from stataflow.stata_runner.runner import (
 )
 from tests.stata_validation.test_utils import parse_stata_major_version, tolerance_close
 from tests.stata_validation import test_utils as validation
+
+
+def test_family_runners_cover_every_collected_stata_case_once():
+    """Each public validation case must be reachable from exactly one family runner."""
+    from scripts.validation.common import FAMILY_TESTS
+
+    collection = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-o", "addopts=", "tests/stata_validation"],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    cases = [line.strip() for line in collection.stdout.splitlines() if line.startswith("tests/stata_validation/")]
+    assert cases
+    assert Counter(node for family in FAMILY_TESTS.values() for node in family) == Counter(cases)
 
 
 def test_find_stata_executable():

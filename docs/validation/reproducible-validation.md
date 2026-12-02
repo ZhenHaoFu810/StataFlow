@@ -48,6 +48,13 @@ less. The unweighted DID case uses default settings and the standard SE toleranc
 pytest tests/stata_validation/ -v -s
 ```
 
+From the repository root, `python scripts/validation/run_validation_all.py`
+runs the same cases grouped by command family. For one family, use its entry
+point, for example `python scripts/validation/run_validation_did.py`.
+Each run writes a local `research/results/validation/<family>-runner.json`
+with its test list and pytest exit code. Check pytest's pass and skip counts
+to see which cases actually ran.
+
 The cases:
 
 1. generate seeded synthetic data;
