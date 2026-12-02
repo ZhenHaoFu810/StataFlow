@@ -1296,6 +1296,7 @@ class RDRobust:
 
         result = ResultSchema(
             model=ModelInfo(
+                family_metadata={"confidence_level": self.level},
                 command="rdrobust",
                 estimator_family="rd",
                 dependent_variable=self.y_var,

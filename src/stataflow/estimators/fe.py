@@ -127,42 +127,18 @@ class FixedEffectsOLS:
         sample_mask = mask.tolist()
         self._n_entities = df[self.fe].nunique()
 
-        # Extract arrays
-        y = df[self.y].values.astype(np.float64)
-        df[self.fe].values
-
         # Extract cluster variable if provided
         cluster_arr = None
         if cluster_var is not None:
             cluster_arr = df[cluster_var].values
 
-        # Build design matrix (raw, before within transformation)
-        X_cols = []
-        self._coef_names = []
-        for var in self.x:
-            X_cols.append(df[var].values.astype(np.float64))
-            self._coef_names.append(var)
-
-        X = np.column_stack(X_cols) if X_cols else np.zeros((len(df), 0))
-
-        # Within transformation (demean by entity)
-        df_temp = df.copy()
-        df_temp['_y'] = y
-        for i, var in enumerate(self.x):
-            df_temp[f'_X_{i}'] = X[:, i]
-
-        # Entity means
-        entity_means = df_temp.groupby(self.fe).transform('mean')
-
-        # Demean
-        y_w = y - entity_means['_y'].values
-        if len(self.x) > 0:
-            X_w = np.column_stack([
-                X[:, i] - entity_means[f'_X_{i}'].values
-                for i in range(len(self.x))
-            ])
-        else:
-            X_w = np.zeros((len(y_w), 0))
+        # Demean outcomes and regressors within entities. FE and cluster
+        # identifiers may be strings and are used only for grouping.
+        self._coef_names = list(self.x)
+        variables = df[[self.y, *self.x]].astype(np.float64)
+        within = variables - variables.groupby(df[self.fe], observed=True).transform("mean")
+        y_w = within[self.y].to_numpy()
+        X_w = within[self.x].to_numpy()
 
         if len(y_w) == 0:
             raise ValueError("No observations remain after sample screening (all rows have missing values).")
@@ -437,6 +413,7 @@ class FixedEffectsOLS:
         # Build result object
         result = ResultSchema()
         result.model = ModelInfo(
+            family_metadata={"confidence_level": 100 * (1 - alpha)},
             command="xtreg",
             estimator_family="fe",
             dependent_variable=self.y,

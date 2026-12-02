@@ -86,6 +86,8 @@ text = result.summary(width=100)
 html = result.to_html()
 ```
 
+区间标题沿用估计时的置信水平。例如，`regress(df, y="wage", x=["edu"], level=90)` 在文本和 HTML 表中均显示 90%。`result.to_dict()` 可导出一份独立编辑的快照，`result.to_json()` 可用于存档。用 `ResultSchema.from_json(...)` 读回时会恢复报告数值及置信水平。旧档案若缺少水平记录，表中仍显示原有上下界，并以“置信区间”作为标题。
+
 程序化访问：
 
 ```python

@@ -100,13 +100,33 @@ python_version = "3.10"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = false
+check_untyped_defs = true
 ignore_missing_imports = true
-# Mypy is enforced in CI as a formatting/structure gate. Full strictness is
-# deferred until the core estimators have complete type annotations; for now
-# errors are logged but do not fail the build.
-ignore_errors = true
 exclude = [
     "build/",
     "dist/",
     '\.venv/',
 ]
+
+# Some array operations and CSDID aggregation returns are still inferred as Any.
+# Other type checks remain active in these modules.
+[[tool.mypy.overrides]]
+module = ["stataflow.estimators._vce_utils", "stataflow.estimators.csdid", "stataflow.postestimation"]
+warn_return_any = false
+
+# Older solver modules still have unresolved type diagnostics. The public
+# wrappers, result and display layers, runner, and new modules are checked.
+[[tool.mypy.overrides]]
+module = [
+    "stataflow.estimators.absorbing_ols",
+    "stataflow.estimators.did_imputation",
+    "stataflow.estimators.eventstudyinteract",
+    "stataflow.estimators.fe",
+    "stataflow.estimators.glm",
+    "stataflow.estimators.iv",
+    "stataflow.estimators.ols",
+    "stataflow.estimators.ppmlhdfe",
+    "stataflow.estimators.rdplot",
+    "stataflow.estimators.rdrobust",
+]
+ignore_errors = true

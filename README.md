@@ -179,7 +179,7 @@ numerical differences and paths outside this aggregate scope are listed in
 
 ```bash
 # Unit and integration tests
-pytest tests/ -v
+python -m pytest tests/ -v --ignore=tests/stata_validation
 
 # Reproducible Stata validation cases (require local Stata 17)
 pytest tests/stata_validation/ -v -s

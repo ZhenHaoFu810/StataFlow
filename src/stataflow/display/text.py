@@ -39,20 +39,15 @@ def _render_fields(fields: list[DisplayField], width: int) -> list[str]:
 
 def _column_widths(table: DisplayTable, width: int) -> list[int]:
     count = len(table.headers)
-    ci_header = count >= 2 and table.headers[-2] == "[95% conf. interval]" and table.headers[-1] == ""
+    labels = table.headers.copy()
+    if count >= 2 and labels[-1] == "":
+        # The interval heading spans its lower and upper bound columns.
+        labels[-2:] = labels[-2].rsplit(" ", 1)
     natural = [
-        max(
-            (
-                len("[95% conf.")
-                if ci_header and index == count - 2
-                else len("interval]")
-                if ci_header and index == count - 1
-                else len(table.headers[index])
-            ),
-            *(len(row[index]) for row in table.rows),
-        )
+        max((len(row[index]) for row in table.rows), default=0)
         for index in range(count)
     ]
+    natural = [max(size, len(label)) for size, label in zip(natural, labels)]
     separators = 2 * (count - 1)
     excess = sum(natural) + separators - width
     widths = natural[:]
@@ -96,7 +91,7 @@ def _render_regular_table(table: DisplayTable, width: int) -> list[str]:
             lines.append("  ".join(values).rstrip())
         return lines
 
-    ci_header = len(table.headers) >= 2 and table.headers[-2] == "[95% conf. interval]" and table.headers[-1] == ""
+    ci_header = len(table.headers) >= 2 and table.headers[-1] == ""
     if ci_header:
         header_parts = []
         for index, value in enumerate(table.headers[:-2]):
@@ -105,7 +100,7 @@ def _render_regular_table(table: DisplayTable, width: int) -> list[str]:
             else:
                 header_parts.append(f"{value:<{widths[index]}}")
         ci_width = widths[-2] + 2 + widths[-1]
-        lines = [("  ".join(header_parts) + "  " + f"{'[95% conf. interval]':>{ci_width}}").rstrip()]
+        lines = [("  ".join(header_parts) + "  " + f"{table.headers[-2]:>{ci_width}}").rstrip()]
     else:
         lines = format_cells(table.headers)
     lines.append("-" * min(width, sum(widths) + 2 * (len(widths) - 1)))
@@ -129,7 +124,7 @@ def _render_coefficients_stacked(table: DisplayTable, width: int) -> list[str]:
         if len(row) == 7:
             lines.extend(
                 _wrap_line(
-                    f"[95% conf. interval] {row[5]}  {row[6]}",
+                    f"{table.headers[-2]} {row[5]}  {row[6]}",
                     width,
                     indent="  ",
                 )

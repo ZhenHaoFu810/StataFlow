@@ -341,6 +341,7 @@ class EventStudyInteract:
             )
 
         model_info = ModelInfo(
+            family_metadata={"confidence_level": 100 * (1 - alpha)},
             command="eventstudyinteract",
             estimator_family="eventstudyinteract",
             dependent_variable=self.y_var,

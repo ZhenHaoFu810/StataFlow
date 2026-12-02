@@ -1,6 +1,7 @@
 """Tests for StataRunner - smoke tests for Stata execution."""
 
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -139,20 +140,41 @@ def test_stata_runner_resolves_relative_output_dir(monkeypatch, tmp_path):
     def fake_run(command, **kwargs):
         captured["command"] = command
         captured["cwd"] = kwargs["cwd"]
+        do_file = Path(kwargs["cwd"]) / command[-1]
+        do_file.with_suffix(".log").write_text("end of do-file\n", encoding="utf-8")
         return SimpleNamespace(returncode=0, stderr="")
 
     monkeypatch.setattr("stataflow.stata_runner.runner.subprocess.run", fake_run)
     runner = StataRunner()
     runner._resolved_path = DEFAULT_STATA_PATH
-    result = runner.run_do_file("display 1", output_dir="relative-output")
+    result = runner.run_do_file("display 1", output_dir="project.docs")
 
-    expected = str(tmp_path / "relative-output")
-    assert result.exit_code == 0
+    expected = str(tmp_path / "project.docs")
+    assert result.succeeded
+    assert result.output_content == "end of do-file\n"
+    assert Path(result.log_file).parent == Path(expected)
     assert captured["cwd"] == expected
     assert isinstance(captured["command"], list)
     assert captured["command"][0] == DEFAULT_STATA_PATH
     assert captured["command"][1:3] == ["/e", "do"]
     assert captured["command"][-1].endswith(".do")
+
+
+@pytest.mark.parametrize("log", [None, "   \n"])
+def test_unavailable_batch_log_is_an_unverified_run(monkeypatch, tmp_path, log):
+    """An empty or absent log cannot verify a do-file even when Stata exits zero."""
+    def finish_process(command, **kwargs):
+        if log is not None:
+            (Path(kwargs["cwd"]) / command[-1]).with_suffix(".log").write_text(log, encoding="utf-8")
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module.subprocess, "run", finish_process)
+    runner = StataRunner()
+    runner._resolved_path = "StataMP-64.exe"
+    result = runner.run_do_file("display 1", output_dir=str(tmp_path))
+    assert result.process_exit_code == 0
+    assert not result.succeeded
+    assert ".log" in result.error_message
 
 
 def test_parse_stata_return_code_only_uses_terminal_status():

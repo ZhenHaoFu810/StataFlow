@@ -206,43 +206,9 @@ class DIDImputation:
             uc_slopes = None
             tc_slopes = None
 
-        # Predict Y0 for all observations
-        df["_Y0"] = 0.0
-
-        # Regular FEs
-        if alpha_fe is not None:
-            df["_Y0"] += df[self.id_var].map(alpha_fe).fillna(0.0)
-        if gamma_fe is not None:
-            df["_Y0"] += df[self.time_var].map(gamma_fe).fillna(0.0)
-
-        # Unitcontrols: unit-specific intercepts and slopes
-        if uc_slopes is not None:
-            uc_alphas = uc_slopes.get("_intercepts", {})
-            for uid, alpha in uc_alphas.items():
-                df.loc[df[self.id_var] == uid, "_Y0"] += alpha
-            for z, slopes in uc_slopes.items():
-                if z == "_intercepts":
-                    continue
-                for uid, slope in slopes.items():
-                    mask_u = df[self.id_var] == uid
-                    df.loc[mask_u, "_Y0"] += df.loc[mask_u, z] * slope
-
-        # Timecontrols: time-specific intercepts and slopes
-        if tc_slopes is not None:
-            tc_gammas = tc_slopes.get("_intercepts", {})
-            for tval, gamma in tc_gammas.items():
-                df.loc[df[self.time_var] == tval, "_Y0"] += gamma
-            for w, slopes in tc_slopes.items():
-                if w == "_intercepts":
-                    continue
-                for tval, slope in slopes.items():
-                    mask_t = df[self.time_var] == tval
-                    df.loc[mask_t, "_Y0"] += df.loc[mask_t, w] * slope
-
-        # Global controls
-        if beta_controls is not None:
-            for c, coefficient in beta_controls.items():
-                df["_Y0"] += df[c] * coefficient
+        df["_Y0"] = self._predict_untreated(
+            df, alpha_fe, gamma_fe, uc_slopes, tc_slopes, beta_controls
+        )
 
         # Determine which observations can be imputed
         # A unit must have at least one control obs for alpha to be valid
@@ -474,6 +440,7 @@ class DIDImputation:
 
         # Build minimal result schema
         model_info = ModelInfo(
+            family_metadata={"confidence_level": 100 * (1 - alpha)},
             command="did_imputation",
             estimator_family="did_imputation",
             dependent_variable=self.y_var,
@@ -570,6 +537,24 @@ class DIDImputation:
             did=did_info,
             provenance=provenance,
         )
+
+    def _predict_untreated(self, df, unit_fe, time_fe, unit_slopes, time_slopes, controls):
+        """Predict untreated outcomes from fitted unit/time intercepts, slopes and controls."""
+        prediction = pd.Series(0.0, index=df.index)
+        for group_var, fixed_effect, slopes in (
+            (self.id_var, unit_fe, unit_slopes),
+            (self.time_var, time_fe, time_slopes),
+        ):
+            group = df[group_var]
+            intercepts = slopes["_intercepts"] if slopes is not None else fixed_effect
+            if intercepts is not None:
+                prediction += group.map(intercepts).astype(float).fillna(0.0)
+            for covariate, coefficients in (slopes or {}).items():
+                if covariate != "_intercepts":
+                    prediction += df[covariate] * group.map(coefficients).astype(float).fillna(0.0)
+        for covariate, coefficient in (controls or {}).items():
+            prediction += df[covariate].astype(float) * coefficient
+        return prediction
 
     def _fit_twfe(
         self,

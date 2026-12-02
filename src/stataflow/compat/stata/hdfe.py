@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from stataflow.results.result import ResultSchema
+from stataflow.compat.stata._options import parse_cluster_vce, reject_unsupported_options
 from stataflow.estimators import AbsorbingOLS, PPMLHDFE
 from stataflow.compat.stata.factor_variables import (
     expand_factor_terms,
@@ -29,7 +31,7 @@ def reghdfe(
     timevar: Optional[str] = None,
     technique: Optional[str] = None,
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``reghdfe``.
 
@@ -51,13 +53,9 @@ def reghdfe(
     technique : str, optional
         Solver technique: "auto", "map", or "lsdv".  Defaults to "auto".
     """
-    # Parse Stata-style vce(cluster var) syntax
-    if vce is not None and vce.startswith('cluster '):
-        cluster = vce.split(' ', 1)[1]
-        vce = 'cluster'
+    vce, cluster = parse_cluster_vce("reghdfe", vce, cluster)
 
-    if kwargs:
-        raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")
+    reject_unsupported_options("reghdfe", kwargs)
 
     absorb_vars = parse_absorb(absorb)
     screen_vars = [y]
@@ -119,14 +117,13 @@ def ppmlhdfe(
     aweight: Optional[str] = None,
     pweight: Optional[str] = None,
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``ppmlhdfe``.
 
     Maps to :class:`stataflow.estimators.PPMLHDFE`.
     """
-    if kwargs:
-        raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")
+    reject_unsupported_options("ppmlhdfe", kwargs)
     if aweight is not None:
         raise ValueError("aweights not allowed by Stata's ppmlhdfe command")
     screen_vars = [y]

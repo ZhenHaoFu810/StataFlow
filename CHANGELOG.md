@@ -4,6 +4,11 @@ All notable public changes to StataFlow are documented here.
 
 ## Unreleased
 
+- Fixed PPML sample selection with repeated row labels, missing exposure or offset, and separated fixed effects. Fixed within-panel regression with string clusters and fixed effects named `_y`.
+- Public command signatures now identify their result types. Conflicting cluster declarations and invalid linear-model confidence levels report the offending options.
+- Result dictionaries are independent snapshots. Text and HTML use the fitted confidence level, and BJS intervals with unit-specific slopes retain the requested significance level.
+- The Stata runner now reports a missing or empty batch log as an unverified run. Directories containing `.do` can be used for execution and log collection.
+
 - Corrected BJS treatment-weighted cluster scores, standard errors and cross-period covariances. Pretrend and treatment contrasts now share a joint covariance matrix.
 - `did_imputation` uses the ado's default minimum effective treatment sample of 30. Set `minn=0` explicitly to estimate small groups. Partial suppression is marked on coefficient rows. A fit with no estimable treatment effect raises an error.
 - Expanded the public Stata 17 comparison suite from 10 to 20 scenarios covering all 14 estimation commands. The BJS standard-error check now uses the standard relative tolerance of 1e-6.

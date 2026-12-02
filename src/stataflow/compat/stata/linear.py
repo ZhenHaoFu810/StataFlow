@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from numbers import Real
 from typing import Optional
 
 import numpy as np
 import pandas as pd
 
+from stataflow.results.result import ResultSchema
+from stataflow.compat.stata._options import parse_cluster_vce, reject_unsupported_options
 from stataflow.estimators import OLS, FixedEffectsOLS, AbsorbingOLS
 from stataflow.compat.stata.factor_variables import (
     expand_factor_terms,
@@ -16,25 +19,17 @@ from stataflow.compat.stata.factor_variables import (
 )
 
 
+_UNIMPLEMENTED_OPTIONS = ("beta", "eform")
+
+
 def _parse_level_alpha(kwargs: dict) -> float:
     """Extract Stata ``level()`` option and convert to a two-sided alpha."""
-    alpha = 0.05
-    if "level" in kwargs:
-        level = kwargs.pop("level")
-        alpha = 1.0 - level / 100.0
-    return alpha
-
-
-def _validate_wrapper_kwargs(kwargs: dict, wrapper_name: str) -> None:
-    """Reject known unsupported and unknown kwargs for Stata-compatible wrappers."""
-    for known_unsupported in ("beta", "eform"):
-        if known_unsupported in kwargs:
-            kwargs.pop(known_unsupported)
-            raise NotImplementedError(
-                f"'{known_unsupported}' is not yet supported by the {wrapper_name} wrapper."
-            )
-    if kwargs:
-        raise ValueError(f"Unsupported arguments: {list(kwargs.keys())}")
+    if "level" not in kwargs:
+        return 0.05
+    level = kwargs.pop("level")
+    if not isinstance(level, Real) or not 10 <= float(level) <= 99.99 or round(level, 2) != level:
+        raise ValueError("level must be a number from 10 to 99.99 with at most two decimal places")
+    return 1.0 - float(level) / 100.0
 
 
 def regress(
@@ -48,19 +43,16 @@ def regress(
     noconstant: bool = False,
     missing: str = "drop",
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``regress``.
 
     Maps to :class:`stataflow.estimators.OLS`.
     """
-    # Parse Stata-style vce(cluster var) syntax
-    if vce is not None and vce.startswith("cluster "):
-        cluster = vce.split(" ", 1)[1]
-        vce = "cluster"
+    vce, cluster = parse_cluster_vce("regress", vce, cluster)
 
     alpha = _parse_level_alpha(kwargs)
-    _validate_wrapper_kwargs(kwargs, "regress")
+    reject_unsupported_options("regress", kwargs, _UNIMPLEMENTED_OPTIONS)
 
     weight_type = None
     weights = None
@@ -109,18 +101,16 @@ def xtreg_fe(
     constant: bool = True,
     missing: str = "drop",
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``xtreg, fe``.
 
     Maps to :class:`stataflow.estimators.FixedEffectsOLS`.
     """
-    if vce is not None and vce.startswith("cluster "):
-        cluster = vce.split(" ", 1)[1]
-        vce = "cluster"
+    vce, cluster = parse_cluster_vce("xtreg_fe", vce, cluster)
 
     alpha = _parse_level_alpha(kwargs)
-    _validate_wrapper_kwargs(kwargs, "xtreg_fe")
+    reject_unsupported_options("xtreg_fe", kwargs, _UNIMPLEMENTED_OPTIONS)
     if isinstance(cluster, list):
         raise ValueError(
             "Multi-way clustering is only supported for regress. "
@@ -160,7 +150,7 @@ def areg(
     noconstant: bool = False,
     missing: str = "drop",
     **kwargs,
-) -> object:
+) -> ResultSchema:
     """
     Stata-compatible wrapper for ``areg``.
 
@@ -182,12 +172,10 @@ def areg(
     missing : str, default "drop"
         Missing value handling. Only "drop" is supported.
     """
-    if vce is not None and vce.startswith("cluster "):
-        cluster = vce.split(" ", 1)[1]
-        vce = "cluster"
+    vce, cluster = parse_cluster_vce("areg", vce, cluster)
 
     alpha = _parse_level_alpha(kwargs)
-    _validate_wrapper_kwargs(kwargs, "areg")
+    reject_unsupported_options("areg", kwargs, _UNIMPLEMENTED_OPTIONS)
     if isinstance(cluster, list):
         raise ValueError(
             "Multi-way clustering is only supported for regress. "

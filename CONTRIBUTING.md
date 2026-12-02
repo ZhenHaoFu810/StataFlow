@@ -79,10 +79,12 @@ inspection to make a test pass.
 
 Every PR is gated by CI, which runs:
 
-- `ruff check src tests` and `mypy src`
+- `ruff check src tests` and `mypy src`. Type errors fail CI in public
+  wrappers, the result schema, the runner and new modules. The remaining
+  solver exceptions are named individually in `pyproject.toml`.
 - Import smoke test
 - Unit and integration tests:
-  `pytest tests/`
+  `python -m pytest tests/ --ignore=tests/stata_validation`
 - Reproducible Stata validation case collection check (no Stata execution)
 - All nine example smoke scripts in `examples/` (no network, no Stata)
 - sdist/wheel build and clean-wheel install verification
@@ -91,7 +93,7 @@ Before opening a PR, please run locally:
 
 ```bash
 pip install -e ".[dev]"
-pytest tests/ -v
+python -m pytest tests/ -v --ignore=tests/stata_validation
 pytest tests/stata_validation/ -v -s  # requires local Stata 17
 python examples/demo_regress.py
 python examples/demo_panel_fe.py

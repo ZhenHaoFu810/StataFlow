@@ -175,7 +175,7 @@ html = result.to_html()                 # 用于报告或 Notebook 的安全 HTM
 
 ```bash
 # 单元和集成测试
-pytest tests/ -v
+python -m pytest tests/ -v --ignore=tests/stata_validation
 
 # 可复现 Stata 验证用例（需要本地 Stata 17）
 pytest tests/stata_validation/ -v -s

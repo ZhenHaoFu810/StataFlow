@@ -66,6 +66,22 @@ def test_weighted_cluster_covariance(options, expected):
     )
 
 
+
+def test_unit_slopes_preserve_requested_confidence_level():
+    """Fitted unit intercepts cannot change the confidence level for any horizon."""
+    from scipy.stats import norm
+
+    from stataflow import DIDImputation
+
+    result = DIDImputation(_weighted_panel(), "y", "id", "time", "cohort").fit(
+        allhorizons=True, unitcontrols=["z"], wtr=["weight"], minn=0, alpha=0.10,
+    )
+    for term in result.coefficients:
+        np.testing.assert_allclose(
+            [term.ci_low, term.ci_high], norm.interval(0.90, loc=term.beta, scale=term.std_err)
+        )
+
+
 def test_weighted_total_scales_entire_covariance():
     panel = _weighted_panel()
     options = dict(allhorizons=True, wtr=["weight"], minn=0)

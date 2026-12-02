@@ -522,6 +522,7 @@ class OLS:
         # Build result object
         result = ResultSchema()
         result.model = ModelInfo(
+            family_metadata={"confidence_level": 100 * (1 - alpha)},
             command="regress",
             estimator_family="ols",
             dependent_variable=self.y,

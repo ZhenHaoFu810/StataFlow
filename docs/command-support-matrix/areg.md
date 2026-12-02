@@ -22,7 +22,7 @@ result = areg(data, y="depvar", x=["x1", "x2"], absorb="firm_id")
 | `absorb` | `str` | Single categorical variable to absorb |
 | `vce` | `str` | `"ols"`, `"robust"`, `"cluster"` (cluster uses \(k_{\mathrm{eff}}=k_x+1_{\mathrm{const}}+\mathrm{df\_a}\); nested absorb keeps `df_a`) |
 | `cluster` | `str` | Cluster variable (required when `vce="cluster"`) |
-| `level` | `int` | Confidence level (default 95) |
+| `level` | numeric | Confidence percentage, 10 through 99.99 with up to two decimal places (default 95). [Option details](../adr/ADR-0008-command-option-validation.md) |
 | `missing` | `str` | `"drop"` only |
 
 ## Supported Result Fields

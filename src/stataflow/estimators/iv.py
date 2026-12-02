@@ -16,6 +16,7 @@ import pandas as pd
 import scipy.linalg
 from scipy.stats import t as t_dist, f as f_dist, chi2
 from typing import Optional
+from stataflow.estimators._absorb_spec import AbsorbSpec
 from stataflow.results.result import (
     ResultSchema,
     ModelInfo,
@@ -451,6 +452,7 @@ class IV2SLS:
         # Build result object
         result = ResultSchema()
         result.model = ModelInfo(
+            family_metadata={"confidence_level": 100 * (1 - alpha)},
             command="ivregress 2sls",
             estimator_family="iv_2sls",
             dependent_variable=self.y,
@@ -600,7 +602,7 @@ class IVAbsorbingOLS:
         x_exog: list[str],
         x_endog: list[str],
         instruments: list[str],
-        absorb: str | list[str],
+        absorb: str | list[str] | list[AbsorbSpec],
         add_constant: bool = True,
         missing: str = "drop",
         drop_singletons: bool = True,
@@ -610,7 +612,6 @@ class IVAbsorbingOLS:
         self.x_exog = list(x_exog)
         self.x_endog = list(x_endog)
         self.instruments = list(instruments)
-        from stataflow.estimators._absorb_spec import AbsorbSpec
         if isinstance(absorb, list) and len(absorb) > 0 and isinstance(absorb[0], AbsorbSpec):
             self.absorb_vars = [spec.var for spec in absorb]
         else:
@@ -2131,6 +2132,7 @@ class IVAbsorbingOLS:
         absorb_var = self.absorb_vars[0] if len(self.absorb_vars) == 1 else None
         estimator_family = f"iv_absorbing_ols_{estimator}"
         result.model = ModelInfo(
+            family_metadata={"confidence_level": 100 * (1 - alpha)},
             command="ivreghdfe",
             estimator_family=estimator_family,
             dependent_variable=self.y,

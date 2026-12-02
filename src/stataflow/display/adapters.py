@@ -94,7 +94,9 @@ def _coefficient_table(result: ResultSchema, command: str, show_ci: bool) -> Dis
     statistic = _inference_label(result, command)
     headers = ["", "Coef.", "Std. err.", statistic, f"P>|{statistic}|"]
     if show_ci:
-        headers.extend(["[95% conf. interval]", ""])
+        level = result.model.family_metadata.get("confidence_level")
+        label = f"[{level:g}% conf. interval]" if level is not None else "[conf. interval]"
+        headers.extend([label, ""])
     rows: list[list[str]] = []
     for coefficient in result.coefficients:
         name = coefficient.name

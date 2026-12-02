@@ -6,6 +6,7 @@ import warnings
 
 import pandas as pd
 
+from stataflow.compat.stata._options import reject_unsupported_options
 from stataflow.estimators.rdplot import RDPlot
 
 
@@ -55,11 +56,7 @@ def rdplot(
         - "fit": pd.DataFrame with local polynomial fit coordinates
         - "info": dict with metadata (N_l, N_r, J_star_l, J_star_r, etc.)
     """
-    if kwargs:
-        unsupported = set(kwargs.keys())
-        raise ValueError(
-            f"Unsupported arguments for rdplot wrapper: {sorted(unsupported)}"
-        )
+    reject_unsupported_options("rdplot", kwargs)
 
     if covs is not None:
         warnings.warn(

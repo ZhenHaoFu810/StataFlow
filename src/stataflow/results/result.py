@@ -8,7 +8,8 @@ and testing harness.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 import numpy as np
@@ -214,45 +215,21 @@ class ResultSchema:
         v_names = self.variance.row_names
         v_values = self.variance.values
 
-        # Coefficient / VCE dimension alignment.
-        # Empty results (e.g., before fitting) skip coefficient/variance checks.
-        if n_coef > 0 or len(v_values) > 0:
-            if n_coef != len(v_names):
-                raise ValueError(
-                    f"Shape mismatch: {n_coef} coefficients but "
-                    f"{len(v_names)} variance row_names."
-                )
+        if coef_names != v_names:
+            raise ValueError(
+                f"Coefficient names do not match variance row_names in order: "
+                f"{coef_names} vs {v_names}."
+            )
 
-            # VCE must be a non-ragged 2-D square matrix.
-            if isinstance(v_values, np.ndarray):
-                if v_values.ndim != 2 or v_values.shape[0] != v_values.shape[1]:
-                    raise ValueError(
-                        f"Variance matrix is not a 2-D square matrix: "
-                        f"shape {v_values.shape}."
-                    )
-                if v_values.shape[0] != len(v_names):
-                    raise ValueError(
-                        f"Variance matrix dimension ({v_values.shape[0]}) does not "
-                        f"match row_names length ({len(v_names)})."
-                    )
-            elif v_values:
-                n_v = len(v_values)
-                if any(len(row) != n_v for row in v_values):
-                    raise ValueError(
-                        "Variance matrix rows have non-uniform lengths."
-                    )
-                if n_v != len(v_names):
-                    raise ValueError(
-                        f"Variance matrix is not square: "
-                        f"{n_v}x{n_v} expected but {len(v_names)} row_names."
-                    )
-
-            # Coefficient names must match variance row_names in order.
-            if coef_names != v_names:
-                raise ValueError(
-                    f"Coefficient names do not match variance row_names in order: "
-                    f"{coef_names} vs {v_names}."
-                )
+        if isinstance(v_values, np.ndarray):
+            square = v_values.shape == (n_coef, n_coef)
+        else:
+            square = len(v_values) == n_coef and all(
+                isinstance(row, (list, tuple, np.ndarray)) and np.ndim(row) == 1 and len(row) == n_coef
+                for row in v_values
+            )
+        if not square:
+            raise ValueError(f"Expected a {n_coef} by {n_coef} variance matrix for the reported coefficients.")
 
         # Sample invariants.
         mask = self.sample.sample_mask
@@ -261,142 +238,25 @@ class ResultSchema:
                 f"Sample mask length ({len(mask)}) does not match n_input_rows "
                 f"({self.sample.n_input_rows})."
             )
-        if mask and sum(mask) != self.sample.nobs:
+        if sum(mask) != self.sample.nobs:
             raise ValueError(
                 f"Sample mask sum ({sum(mask)}) does not match nobs "
                 f"({self.sample.nobs})."
             )
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to dictionary compatible with schema."""
+        """Return an independent snapshot of public result data, excluding the fitted model."""
         return {
-            "model": {
-                "command": self.model.command,
-                "estimator_family": self.model.estimator_family,
-                "dependent_variable": self.model.dependent_variable,
-                "regressors": self.model.regressors,
-                "estimator_name": self.model.estimator_name,
-                "family_metadata": self.model.family_metadata,
-                "vcetype": self.model.vcetype,
-                "weight_type": self.model.weight_type,
-                "fe_vars": self.model.fe_vars,
-                "absorb_var": self.model.absorb_var,
-                "absorb_vars": self.model.absorb_vars,
-                "cluster_var": self.model.cluster_var,
-                "has_constant": self.model.has_constant,
-            },
-            "sample": {
-                "nobs": self.sample.nobs,
-                "n_input_rows": self.sample.n_input_rows,
-                "sample_mask": self.sample.sample_mask,
-                "dropped_rows_reason": self.sample.dropped_rows_reason,
-                "group_count": self.sample.group_count,
-            },
-            "fit": {
-                "df_model": self.fit.df_model,
-                "df_resid": self.fit.df_resid,
-                "df_a": self.fit.df_a,
-                "rank": self.fit.rank,
-                "rss": self.fit.rss,
-                "tss": self.fit.tss,
-                "mss": self.fit.mss,
-                "rmse": self.fit.rmse,
-                "r2": self.fit.r2,
-                "r2_adj": self.fit.r2_adj,
-                "f_stat": self.fit.f_stat,
-                "f_pvalue": self.fit.f_pvalue,
-                "ll": self.fit.ll,
-                "deviance": self.fit.deviance,
-                "pseudo_r2": self.fit.pseudo_r2,
-                "model_test": self.fit.model_test,
-                "model_stat": self.fit.model_stat,
-                "model_df_num": self.fit.model_df_num,
-                "model_df_den": self.fit.model_df_den,
-                "model_pvalue": self.fit.model_pvalue,
-                "iterations": self.fit.iterations,
-                "converged": self.fit.converged,
-            },
-            "coefficients": [
-                {
-                    "name": row.name,
-                    "beta": row.beta,
-                    "std_err": row.std_err,
-                    "t_stat": row.t_stat,
-                    "p_value": row.p_value,
-                    "ci_low": row.ci_low,
-                    "ci_high": row.ci_high,
-                    "is_base": row.is_base,
-                    "is_omitted": row.is_omitted,
-                }
-                for row in self.coefficients
-            ],
-            "variance": {
-                "row_names": self.variance.row_names,
-                "values": self.variance.values,
-            },
-            "diagnostics": {
-                "residual_df_correction": self.diagnostics.residual_df_correction,
-                "cluster_count": self.diagnostics.cluster_count,
-                "widstat": self.diagnostics.widstat,
-                "idstat": self.diagnostics.idstat,
-                "iddf": self.diagnostics.iddf,
-                "idp": self.diagnostics.idp,
-                "hansen_j": self.diagnostics.hansen_j,
-                "hansen_j_df": self.diagnostics.hansen_j_df,
-                "hansen_j_pvalue": self.diagnostics.hansen_j_pvalue,
-                "warnings": self.diagnostics.warnings,
-            },
-            "iv": {
-                "estimator": self.iv.estimator,
-                "endogenous": self.iv.endogenous,
-                "instruments": self.iv.instruments,
-                "excluded_instruments": self.iv.excluded_instruments,
-                "underidentification_stat": self.iv.underidentification_stat,
-                "underidentification_df": self.iv.underidentification_df,
-                "underidentification_pvalue": self.iv.underidentification_pvalue,
-                "weak_identification_stat": self.iv.weak_identification_stat,
-                "weak_identification_label": self.iv.weak_identification_label,
-                "weak_identification_critical_value": (
-                    self.iv.weak_identification_critical_value
-                ),
-                "overidentification_stat": self.iv.overidentification_stat,
-                "overidentification_df": self.iv.overidentification_df,
-                "overidentification_pvalue": self.iv.overidentification_pvalue,
-                "first_stage": self.iv.first_stage,
-            },
-            "did": {
-                "aggregation": self.did.aggregation,
-                "id_variable": self.did.id_variable,
-                "time_variable": self.did.time_variable,
-                "cohort_variable": self.did.cohort_variable,
-                "control_group": self.did.control_group,
-                "event_window": self.did.event_window,
-                "pretrend_stat": self.did.pretrend_stat,
-                "pretrend_df": self.did.pretrend_df,
-                "pretrend_pvalue": self.did.pretrend_pvalue,
-            },
-            "rd": {
-                "cutoff": self.rd.cutoff,
-                "running_variable": self.rd.running_variable,
-                "outcome_variable": self.rd.outcome_variable,
-                "kernel": self.rd.kernel,
-                "bwselect": self.rd.bwselect,
-                "p": self.rd.p,
-                "q": self.rd.q,
-                "n_left": self.rd.n_left,
-                "n_right": self.rd.n_right,
-                "n_eff_left": self.rd.n_eff_left,
-                "n_eff_right": self.rd.n_eff_right,
-                "h_left": self.rd.h_left,
-                "h_right": self.rd.h_right,
-                "b_left": self.rd.b_left,
-                "b_right": self.rd.b_right,
-            },
-            "provenance": {
-                "source": self.provenance.source,
-                "stata_version_target": self.provenance.stata_version_target,
-                "stata_command": self.provenance.stata_command,
-            },
+            "model": asdict(self.model),
+            "sample": asdict(self.sample),
+            "fit": asdict(self.fit),
+            "coefficients": [asdict(row) for row in self.coefficients],
+            "variance": asdict(self.variance),
+            "diagnostics": asdict(self.diagnostics),
+            "iv": asdict(self.iv),
+            "did": asdict(self.did),
+            "rd": asdict(self.rd),
+            "provenance": asdict(self.provenance),
         }
 
     def to_json(self) -> str:
@@ -409,27 +269,27 @@ class ResultSchema:
         result = cls()
         
         if "model" in data:
-            result.model = ModelInfo(**data["model"])
+            result.model = ModelInfo(**deepcopy(data["model"]))
         if "sample" in data:
-            result.sample = SampleInfo(**data["sample"])
+            result.sample = SampleInfo(**deepcopy(data["sample"]))
         if "fit" in data:
-            result.fit = FitInfo(**data["fit"])
+            result.fit = FitInfo(**deepcopy(data["fit"]))
         if "coefficients" in data:
             result.coefficients = [
                 CoefficientRow(**row) for row in data["coefficients"]
             ]
         if "variance" in data:
-            result.variance = VarianceInfo(**data["variance"])
+            result.variance = VarianceInfo(**deepcopy(data["variance"]))
         if "diagnostics" in data:
-            result.diagnostics = DiagnosticsInfo(**data["diagnostics"])
+            result.diagnostics = DiagnosticsInfo(**deepcopy(data["diagnostics"]))
         if "iv" in data:
-            result.iv = IVInfo(**data["iv"])
+            result.iv = IVInfo(**deepcopy(data["iv"]))
         if "did" in data:
-            result.did = DIDInfo(**data["did"])
+            result.did = DIDInfo(**deepcopy(data["did"]))
         if "rd" in data:
-            result.rd = RDInfo(**data["rd"])
+            result.rd = RDInfo(**deepcopy(data["rd"]))
         if "provenance" in data:
-            result.provenance = ProvenanceInfo(**data["provenance"])
+            result.provenance = ProvenanceInfo(**deepcopy(data["provenance"]))
 
         result.validate()
         return result
