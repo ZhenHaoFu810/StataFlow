@@ -36,8 +36,8 @@ jobs:
 
       - name: Import smoke
         run: |
-          python -c "import stataflow; assert stataflow.__version__ == '1.3.1', stataflow.__version__"
-          python -c "from importlib.metadata import version; assert version('StataFlow') == '1.3.1', version('StataFlow')"
+          python -c "import stataflow; assert stataflow.__version__ == '1.4.0', stataflow.__version__"
+          python -c "from importlib.metadata import version; assert version('StataFlow') == '1.4.0', version('StataFlow')"
 
       - name: Run unit and integration tests
         run: |
@@ -80,5 +80,5 @@ jobs:
           python -m pip install "${wheels[0]}"
           python -m pip check
           cd clean_venv
-          python -c "import pathlib, stataflow; path = pathlib.Path(stataflow.__file__).resolve(); assert stataflow.__version__ == '1.3.1', stataflow.__version__; assert 'site-packages' in str(path), path"
-          python -c "from importlib.metadata import version; assert version('StataFlow') == '1.3.1', version('StataFlow')"
+          python -c "import pathlib, stataflow; path = pathlib.Path(stataflow.__file__).resolve(); assert stataflow.__version__ == '1.4.0', stataflow.__version__; assert 'site-packages' in str(path), path"
+          python -c "from importlib.metadata import version; assert version('StataFlow') == '1.4.0', version('StataFlow')"

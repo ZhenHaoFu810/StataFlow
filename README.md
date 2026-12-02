@@ -34,19 +34,19 @@ StataFlow lets researchers fit models in Python with familiar Stata commands and
 
 ## Installation
 
-The published 1.3.1 release was tested on Python 3.10–3.14. Models run in Python without a Stata license. Install the release from PyPI with pip.
+StataFlow requires Python 3.10 or later. Models run in Python without a Stata license. Install the latest stable release from PyPI with pip.
 
 ```bash
-python -m pip install "StataFlow==1.3.1"
+python -m pip install StataFlow
 ```
 
-To use the unreleased fixes and run the examples and tests below, install this checkout from the directory containing `pyproject.toml`.
+To run the examples and tests for 1.4.0, install the 1.4.0 source checkout from the directory containing `pyproject.toml`.
 
 ```bash
 python -m pip install -e ".[dev]"
 ```
 
-**Upgrading from 1.3.1.** In this source revision, weighted `did_imputation` uses a default minimum effective sample size of 30 per effect. Set `minn=0` explicitly to request estimates below that threshold. PPML sample selection and BJS confidence intervals with unit-specific slopes have also changed. [Changelog](CHANGELOG.md#unreleased) · [Effective-sample rule](docs/adr/ADR-0007-did-imputation-effective-sample.md)
+**Upgrading from 1.3.1.** In 1.4.0, `did_imputation` requires 30 effective treated observations per effect by default. With equal weights this is the number of imputable treated observations. With unequal weights a few large weights can reduce the effective sample below 30 even when there are more than 30 rows. Set `minn=0` to disable this filter or specify a positive integer to set your own minimum. Updated standard errors and covariances still apply. PPML sample selection and BJS intervals with unit-specific slopes have also changed. [1.4.0 changes](CHANGELOG.md#140---2026-12-02) · [Effective-sample rule](docs/adr/ADR-0007-did-imputation-effective-sample.md)
 
 ## Quick Start
 
@@ -104,7 +104,7 @@ See the [Command Support Matrix](docs/command-support-matrix/README.md) and [Kno
 
 ## Validation
 
-On 2026-12-02 the development source passed **559/559** ordinary tests and **20/20** live Stata 17 cases across all 14 estimation commands. All nine examples ran on Windows with Python 3.11.7. [Validation methods and reproduction steps](VALIDATION.md)
+The 1.4.0 checks on 2026-12-02 passed **559/559** ordinary tests and **20/20** live Stata 17 cases across all 14 estimation commands. All nine examples ran on Windows with Python 3.11.7. The validation report also records how Stata solver settings affect near-zero interval endpoints on EZUNEM. [Validation methods, precision limits and reproduction steps](VALIDATION.md)
 
 The table below preserves the July 2026 release snapshot of coefficient and standard-error comparisons.
 

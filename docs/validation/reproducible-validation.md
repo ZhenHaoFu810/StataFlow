@@ -89,7 +89,7 @@ running the corresponding cases.
 
 The July 2026 release run completed all `10/10` cases with Stata 17.
 
-The development suite completed 20/20 cases with Stata 17 on 2026-12-02.
+The 1.4.0 suite completed 20/20 cases with Stata 17 on 2026-12-02.
 The ordinary Python suite also checks a real JTRAIN panel against frozen
 Stata results. This case uses 1987 employment weights and compares the two
 event-time coefficients, standard errors, all four covariance entries and

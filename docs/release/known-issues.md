@@ -28,6 +28,7 @@ display/postestimation paths not represented by the aggregate 40-case table.
 |---|---:|---|
 | `reghdfe` / `ivreghdfe` constant SE under 2-way clustering | about 2-16% | Governed by [ADR-0003](../adr/ADR-0003-lsdv-cons-se-under-multiway-cluster.md) |
 | `did_imputation` cross-period covariance under default Stata float storage | One small covariance on a two-cohort, 20-cluster panel differed by 2.31e-10 in absolute terms (1.49e-6 relative) | Reusing the Stata first-stage residuals with the Python weights reduced the absolute difference to 1.6e-15. [Public test settings](../validation/reproducible-validation.md) |
+| `did_imputation` unit-slope intervals on EZUNEM with `minn=0` | The largest relative difference was `4.08e-5` at an upper endpoint near zero with the original ado's default solver settings | Double storage and tighter weight iteration reduced the maximum to `6.34e-6`. [Comparison across solver settings](../../VALIDATION.md#version-140-validation-on-2026-12-02) |
 | `ppmlhdfe` exposure, robust slope SE | 1.21e-6 relative in the public exposure example at default solver precision | At solver tolerance 1e-12 on both sides the difference is below 2e-11 |
 | `ppmlhdfe` Pearson/deviance/working residuals | about 0.35% | `rtol=5e-3` |
 | `reghdfe` MAP clustered slope SE when clusters nest an FE | about 0.5% | `rtol=5e-3` |

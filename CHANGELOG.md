@@ -2,27 +2,31 @@
 
 All notable public changes to StataFlow are documented here.
 
-## Unreleased
+## 1.4.0 - 2026-12-02
 
-These changes apply when installing this source checkout. The published PyPI 1.3.1 release is described below.
+### Migrating from 1.3.1
+
+- Both `did_imputation` and `DIDImputation.fit` now default to `minn=30`. Passing `None` also selects 30. With equal weights a treatment effect needs 30 imputable treated observations. With unequal weights the threshold uses effective sample size, which falls as weights concentrate. Set `minn=0` to disable screening or pass a positive integer for a different minimum. Either choice uses the corrected covariance estimator. [Effective-sample rule](docs/adr/ADR-0007-did-imputation-effective-sample.md)
+- When only some effects pass, the result retains all requested terms in order. An omitted term has `is_omitted=True` and a zero coefficient and covariance row and column. If every treatment effect is screened out, the fit raises `ValueError`. With `allhorizons=True`, supply at most one treatment-weight variable.
+- For `regress`, `xtreg_fe`, `areg`, `reghdfe`, `ivregress_2sls` and `ivreghdfe`, conflicting inline and keyword cluster declarations now raise `ValueError`. Supply the cluster name once or use the same name in both places. For `regress`, `xtreg_fe` and `areg`, specify confidence `level` as a percentage from 10 to 99.99 with at most two decimal places. [Command option rules](docs/adr/ADR-0008-command-option-validation.md)
 
 ### Estimation and inference
 
 - Fixed PPML sample selection with repeated row labels, missing exposure or offset, and separated fixed effects. Fixed within-panel regression with string clusters and fixed effects named `_y`.
 - Fixed BJS confidence intervals with unit-specific slopes so they use the requested significance level.
 - Corrected BJS treatment-weighted cluster scores, standard errors and cross-period covariances. Pretrend and treatment contrasts now share a joint covariance matrix.
-- `did_imputation` now applies the ado's default threshold of 30 effective treated observations per effect. For small groups that you intend to estimate, set `minn=0` explicitly. The result marks individual omitted effects and raises an error if every effect is omitted. [Effective-sample rule](docs/adr/ADR-0007-did-imputation-effective-sample.md)
 
 ### Calling commands and reading results
 
-- Public command signatures now identify their result types. Conflicting cluster declarations and invalid linear-model confidence levels report the offending options. [Command option rules](docs/adr/ADR-0008-command-option-validation.md)
+- Public command signatures now identify their result types.
 - Result dictionaries are independent snapshots. Text and HTML display the fitted confidence level, including after a JSON round trip.
 
 ### Validation
 
 - The Stata runner now reports a missing or empty batch log as an unverified run. Directories containing `.do` can be used for execution and log collection.
 - Expanded the public Stata 17 comparison suite from 10 to 20 scenarios covering all 14 estimation commands. The BJS standard-error check now uses the standard relative tolerance of 1e-6.
-- Added an offline regression against Stata's JTRAIN coefficients, covariance and row-level estimation sample. Factor-variable expansion now recognizes pandas categorical dtypes through the supported type interface.
+- Added an offline regression against Stata's JTRAIN coefficients, covariance and row-level estimation sample. The validation report records a separate EZUNEM unit-slope case where two near-zero interval endpoints remained sensitive to solver precision. [Validation results](VALIDATION.md)
+- Factor-variable expansion now recognizes pandas categorical dtypes through the supported type interface.
 
 ## 1.3.1 - 2026-08-25
 

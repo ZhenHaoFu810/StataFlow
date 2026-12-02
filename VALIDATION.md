@@ -2,9 +2,9 @@
 
 [简体中文](docs/validation/README.zh-CN.md)
 
-## Development source checked on 2026-12-02
+## Version 1.4.0 validation on 2026-12-02
 
-The development source passed these checks on Windows with Python 3.11.7 and Stata 17 MP. Install the checkout with `python -m pip install -e ".[dev]"` to reproduce them.
+The 1.4.0 checks ran on Windows with Python 3.11.7 and Stata 17 MP. Install the 1.4.0 source checkout with `python -m pip install -e ".[dev]"` to reproduce them.
 
 | Check | Result | What it exercises |
 |---|---:|---|
@@ -14,7 +14,15 @@ The development source passed these checks on Windows with Python 3.11.7 and Sta
 
 For instance, the ordinary suite tests weighted DID on 432 candidate JTRAIN plant-years, including the 382 retained rows and the full two-period covariance matrix. The live suite checks six event periods and all 36 covariance entries on a separate synthetic panel. [JTRAIN regression test](tests/test_did_imputation_covariance.py) · [Live cases and solver settings](docs/validation/reproducible-validation.md)
 
-A separate real-data check compared five BJS unit-slope effects on 176 EZUNEM observations. With the reference ado's default settings, 15 of 20 coefficients, standard errors and 90% interval endpoints met the `1e-6` relative tolerance. With double precision and tighter weight iteration, 18 of 20 passed. Two upper endpoints near zero still differed by up to `6.34e-6` in relative terms. All 20 passed only after tightening the first-stage fixed-effect solver in a diagnostic copy of the ado.
+A separate check on 176 EZUNEM observations compared five BJS unit-slope effects. Each run explicitly disabled the effective-sample filter with `minn=0` (Stata `minn(0)`). The 20 fields were five coefficients, five standard errors and ten 90% interval endpoints.
+
+| Stata reference settings | Fields within `1e-6` relative error | Largest relative error |
+|---|---:|---:|
+| Original ado, default solver settings | 15/20 | `4.08e-5` |
+| Original ado, double storage and tighter weight iteration | 18/20 | `6.34e-6` |
+| Diagnostic ado copy, also tightening the first-stage fixed-effect solver | 20/20 | `2.09e-9` |
+
+The largest discrepancy under the default solver settings was an upper interval endpoint near zero. Two near-zero upper endpoints still exceeded the tolerance after tightening weight iteration.
 
 ## July 2026 Snapshot
 

@@ -33,19 +33,19 @@ StataFlow 让研究者在 Python 中使用熟悉的 Stata 命令拟合模型，�
 
 ## 安装
 
-已发行的 1.3.1 在 Python 3.10–3.14 上通过测试，可用 pip 从 PyPI 安装。模型在 Python 中运行，无需 Stata 许可证。
+StataFlow 需要 Python 3.10 或更高版本。模型在 Python 中运行，无需 Stata 许可证。用 pip 可以从 PyPI 安装当前稳定版。
 
 ```bash
-python -m pip install "StataFlow==1.3.1"
+python -m pip install StataFlow
 ```
 
-要使用本次尚未发布的修复并运行下文的示例和测试，请进入这份源码中含 `pyproject.toml` 的目录，用以下命令安装。
+要运行 1.4.0 的示例和测试，请进入 1.4.0 源码中含 `pyproject.toml` 的目录，用以下命令安装。
 
 ```bash
 python -m pip install -e ".[dev]"
 ```
 
-**从 1.3.1 迁移。** 当前源码的加权 `did_imputation` 默认要求每项效应至少有 30 个有效处理观测。若需保留低于该门槛的估计，请显式传入 `minn=0`。本次还修正了 PPML 估计样本筛选以及含单位特定斜率的 BJS 置信区间。[更新记录](CHANGELOG.md#unreleased) · [有效样本规则](docs/adr/ADR-0007-did-imputation-effective-sample.md)
+**从 1.3.1 迁移。** 1.4.0 的 `did_imputation` 默认要求每项效应的处理组有效样本量达到 30。等权时，有效样本量等于可作反事实插补的处理组观测数。权重不等时，即使有超过 30 条观测，权重集中在少数观测上也可能使有效样本量低于 30。传入 `minn=0` 可关闭筛选，也可传入正整数自定门槛。两种设置都使用修正后的标准误和协方差。本版还修正了 PPML 估计样本筛选和含单位特定斜率的 BJS 置信区间。[1.4.0 更新记录](CHANGELOG.md#140---2026-12-02) · [有效样本规则](docs/adr/ADR-0007-did-imputation-effective-sample.md)
 
 ## 快速开始
 
@@ -103,7 +103,7 @@ html = result.to_html()                 # 用于报告或 Notebook 的安全 HTM
 
 ## 验证状态
 
-2026 年 12 月 2 日，开发版源码通过 **559/559** 项常规测试和 **20/20** 项 Stata 17 现场对照，覆盖全部 14 个估计命令。9 个示例均在 Windows、Python 3.11.7 环境中运行通过。[验证方法与复跑步骤](docs/validation/README.zh-CN.md)
+2026 年 12 月 2 日，1.4.0 的 **559/559** 项常规测试和 **20/20** 项 Stata 17 现场对照全部通过，覆盖 14 个估计命令。9 个示例均在 Windows、Python 3.11.7 环境中运行通过。验证报告还记录了 Stata 求解精度对 EZUNEM 数据中近零置信区间端点的影响。[验证方法、精度边界与复跑步骤](docs/validation/README.zh-CN.md)
 
 下表保留 2026 年 7 月发行时的系数与标准误验证快照。
 

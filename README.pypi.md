@@ -30,6 +30,13 @@ result = regress(data, y="wage", x=["experience"], vce="robust")
 result.display()
 ```
 
+## Upgrading from 1.3.1
+
+In 1.4.0, `did_imputation` requires 30 effective treated observations per
+effect by default, including when all observations have equal weight. Pass
+`minn=0` to disable this filter for small groups. Corrected standard errors and
+covariances apply at every threshold. [Migration notes](https://github.com/ZhenHaoFu810/StataFlow/blob/main/CHANGELOG.md#140---2026-12-02)
+
 ## Documentation
 
 - [User guide](https://github.com/ZhenHaoFu810/StataFlow/blob/main/docs/USER_GUIDE.md)
