@@ -1,5 +1,9 @@
 # `did_imputation` 研究档案
 
+## 1.5.0 复现说明
+
+当前行为见[命令支持矩阵](../command-support-matrix/did-imputation.md)和[估计决策记录](../adr/ADR-0009-estimation-and-results.md)。全局控制项取自未处理样本的插补回归，随处理效应和预趋势一起报告协方差。保存个体处理效应时只填写已经处理且可插补的观测。默认最小有效处理样本量为 30。下文保留早期研究笔记及各阶段的研究范围。
+
 ## 命令定位
 
 - 命令族：`DID / Event Study Extensions`

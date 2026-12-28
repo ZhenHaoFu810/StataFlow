@@ -10,13 +10,13 @@ from stataflow.compat.stata import (
     csdid,
     did_imputation,
     eventstudyinteract,
-    ivregress_2sls,
     ivreghdfe,
+    ivregress_2sls,
     logit,
     ppmlhdfe,
     rdrobust,
-    regress,
     reghdfe,
+    regress,
     xtreg_fe,
 )
 from stataflow.results.result import ResultSchema
@@ -45,7 +45,6 @@ def _data() -> pd.DataFrame:
     )
 
 
-
 def test_confidence_level_survives_serialization_and_all_displays() -> None:
     data = _data()
     for result in (
@@ -54,8 +53,10 @@ def test_confidence_level_survives_serialization_and_all_displays() -> None:
     ):
         restored = ResultSchema.from_json(result.to_json())
         for text in (
-            result.summary(width=100), restored.summary(width=40),
-            result.to_html(), restored._repr_html_(),
+            result.summary(width=100),
+            restored.summary(width=40),
+            result.to_html(),
+            restored._repr_html_(),
         ):
             assert "[90.5% conf. interval]" in text
             assert "[95% conf. interval]" not in text
@@ -133,7 +134,7 @@ def test_glm_and_ppml_results_populate_test_and_convergence_metadata() -> None:
     count = ppmlhdfe(data, y="count", x=["x"], absorb=["firm"])
 
     assert binary.model.dependent_variable == "binary"
-    assert binary.fit.model_test == "Wald chi2"
+    assert binary.fit.model_test == "LR chi2"
     assert binary.fit.iterations is not None
     assert binary.fit.converged is True
     assert count.model.dependent_variable == "count"

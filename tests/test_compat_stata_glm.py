@@ -6,8 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stataflow.compat.stata import logit, probit, poisson
-from stataflow.estimators import Logit, Probit, Poisson
+from stataflow.compat.stata import logit, poisson, probit
+from stataflow.estimators import Logit, Poisson, Probit
 
 
 def _make_binary_data(n=200, seed=42):
@@ -71,11 +71,14 @@ def test_logit_unsupported_kwargs():
         logit(df, y="y", x=["x1"], foo=True)
 
 
-@pytest.mark.parametrize("wrapper,data_factory", [
-    (logit, _make_binary_data),
-    (probit, _make_binary_data),
-    (poisson, _make_count_data),
-])
+@pytest.mark.parametrize(
+    "wrapper,data_factory",
+    [
+        (logit, _make_binary_data),
+        (probit, _make_binary_data),
+        (poisson, _make_count_data),
+    ],
+)
 def test_stata_glm_wrappers_reject_aweights(wrapper, data_factory):
     """Official Stata GLM commands reject analytic weights with r(101)."""
     df = data_factory()
@@ -85,11 +88,22 @@ def test_stata_glm_wrappers_reject_aweights(wrapper, data_factory):
         wrapper(df, y="y", x=["x1"], aweight="w")
 
 
-def test_logit_wrapper_has_no_postestimation_methods():
-    df = _make_binary_data()
-    res = logit(df, y="y", x=["x1", "x2"])
-    assert hasattr(res, "predict")
-    assert not hasattr(res, "margins")
+@pytest.mark.parametrize(
+    "wrapper,estimator,factory",
+    [
+        (logit, Logit, _make_binary_data),
+        (probit, Probit, _make_binary_data),
+        (poisson, Poisson, _make_count_data),
+    ],
+)
+def test_glm_result_delegates_postestimation(wrapper, estimator, factory):
+    df = factory()
+    result = wrapper(df, y="y", x=["x1", "x2"])
+    model = estimator(df, y="y", x=["x1", "x2"])
+    model.fit()
+    np.testing.assert_allclose(result.predict(), model.predict(), rtol=1e-12, atol=0)
+    for mode in ("dydx", "atmeans"):
+        assert result.margins(type=mode) == model.margins(type=mode)
 
 
 def test_logit_robust_vce_uses_stata_small_sample_adjustment():
@@ -103,7 +117,7 @@ def test_logit_robust_vce_uses_stata_small_sample_adjustment():
     eta = model._eta
     gprime = model._link_deriv(eta, mu)
     var = model._variance(mu)
-    w = np.clip(1.0 / (var * gprime ** 2), 1e-12, 1e12)
+    w = np.clip(1.0 / (var * gprime**2), 1e-12, 1e12)
     Xw = X * np.sqrt(w)[:, np.newaxis]
     bread = np.linalg.inv(Xw.T @ Xw)
     residuals = y - mu
@@ -127,7 +141,7 @@ def test_logit_cluster_vce_uses_mle_cluster_adjustment():
     groups = df["group"].to_numpy()
     gprime = model._link_deriv(eta, mu)
     var = model._variance(mu)
-    w = np.clip(1.0 / (var * gprime ** 2), 1e-12, 1e12)
+    w = np.clip(1.0 / (var * gprime**2), 1e-12, 1e12)
     Xw = X * np.sqrt(w)[:, np.newaxis]
     bread = np.linalg.inv(Xw.T @ Xw)
     residuals = y - mu
@@ -160,10 +174,12 @@ def test_logit_cluster_keeps_residual_df_and_reports_wald_chi2():
 
 def test_logit_complete_separation_fails_without_numeric_warnings():
     """Complete prediction is diagnosed before unstable IRLS iterations."""
-    df = pd.DataFrame({
-        "y": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-        "x": [-2.0, -1.0, -0.1, 0.1, 1.0, 2.0],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            "x": [-2.0, -1.0, -0.1, 0.1, 1.0, 2.0],
+        }
+    )
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -189,13 +205,6 @@ def test_probit_unsupported_kwargs():
         probit(df, y="y", x=["x1"], scores=True)
 
 
-def test_probit_wrapper_has_no_postestimation_methods():
-    df = _make_binary_data()
-    res = probit(df, y="y", x=["x1", "x2"])
-    assert hasattr(res, "predict")
-    assert not hasattr(res, "margins")
-
-
 def test_probit_cluster_vce_uses_mle_cluster_adjustment():
     df = _make_binary_data(n=90, seed=654)
     df["group"] = np.repeat(np.arange(15), 6)
@@ -209,25 +218,12 @@ def test_probit_cluster_vce_uses_mle_cluster_adjustment():
     mu = np.clip(model._mu, 1e-15, 1 - 1e-15)
     eta = model._eta
     groups = df["group"].to_numpy()
-    beta = model._beta
-
-    def _score(b):
-        et = X @ b
-        m = np.clip(norm.cdf(et), 1e-15, 1 - 1e-15)
-        ph = norm.pdf(et)
-        return X.T @ (ph * (y - m) / (m * (1 - m)))
-
-    eps = 1e-7
-    H = np.zeros((X.shape[1], X.shape[1]))
-    for j in range(X.shape[1]):
-        bp = beta.copy()
-        bp[j] += eps
-        bm = beta.copy()
-        bm[j] -= eps
-        H[:, j] = (_score(bp) - _score(bm)) / (2 * eps)
-    bread = np.linalg.inv(-H)
-
+    # Differentiate the Bernoulli score directly, independently of the solver.
     phi = norm.pdf(eta)
+    variance = mu * (1 - mu)
+    score = phi * (y - mu) / variance
+    info = phi**2 / variance + score * (eta + phi * (1 - 2 * mu) / variance)
+    bread = np.linalg.inv(X.T @ (info[:, None] * X))
     meat = np.zeros((X.shape[1], X.shape[1]))
     for group in np.unique(groups):
         mask = groups == group
@@ -268,13 +264,6 @@ def test_poisson_unsupported_kwargs():
         poisson(df, y="y", x=["x1"], foo=True)
 
 
-def test_poisson_wrapper_has_no_postestimation_methods():
-    df = _make_count_data()
-    res = poisson(df, y="y", x=["x1", "x2"])
-    assert hasattr(res, "predict")
-    assert not hasattr(res, "margins")
-
-
 def test_poisson_robust_vce_uses_stata_small_sample_adjustment():
     df = _make_count_data(n=80, seed=456)
     model = Poisson(df, y="y", x=["x1", "x2"])
@@ -286,7 +275,7 @@ def test_poisson_robust_vce_uses_stata_small_sample_adjustment():
     eta = model._eta
     gprime = model._link_deriv(eta, mu)
     var = model._variance(mu)
-    w = np.clip(1.0 / (var * gprime ** 2), 1e-12, 1e12)
+    w = np.clip(1.0 / (var * gprime**2), 1e-12, 1e12)
     Xw = X * np.sqrt(w)[:, np.newaxis]
     bread = np.linalg.inv(Xw.T @ Xw)
     residuals = y - mu
@@ -310,7 +299,7 @@ def test_poisson_cluster_vce_uses_mle_cluster_adjustment():
     groups = df["group"].to_numpy()
     gprime = model._link_deriv(eta, mu)
     var = model._variance(mu)
-    w = np.clip(1.0 / (var * gprime ** 2), 1e-12, 1e12)
+    w = np.clip(1.0 / (var * gprime**2), 1e-12, 1e12)
     Xw = X * np.sqrt(w)[:, np.newaxis]
     bread = np.linalg.inv(Xw.T @ Xw)
     residuals = y - mu
@@ -333,21 +322,25 @@ def test_logit_empty_x_no_constant_raises():
 
 def test_logit_single_cluster_rejected():
     """VCE-001: single cluster must be rejected for logit."""
-    df = pd.DataFrame({
-        "y": [0, 1, 0, 1, 0, 1],
-        "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
-        "clust": [1, 1, 1, 1, 1, 1],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [0, 1, 0, 1, 0, 1],
+            "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            "clust": [1, 1, 1, 1, 1, 1],
+        }
+    )
     with pytest.raises(ValueError, match="at least 2 clusters"):
         logit(df, y="y", x=["x"], vce="cluster", cluster="clust")
 
 
 def test_poisson_single_cluster_rejected():
     """VCE-001: single cluster must be rejected for poisson."""
-    df = pd.DataFrame({
-        "y": [1, 2, 0, 3, 1, 2],
-        "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
-        "clust": [1, 1, 1, 1, 1, 1],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1, 2, 0, 3, 1, 2],
+            "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            "clust": [1, 1, 1, 1, 1, 1],
+        }
+    )
     with pytest.raises(ValueError, match="at least 2 clusters"):
         poisson(df, y="y", x=["x"], vce="cluster", cluster="clust")

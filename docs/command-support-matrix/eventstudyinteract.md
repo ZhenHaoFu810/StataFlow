@@ -43,18 +43,18 @@ result = eventstudyinteract(
 | `cohort` | `str` | Cohort variable (first treatment period) |
 | `control_cohort` | `str` | Binary indicator for control cohort |
 | `absorb` | `list[str]` | Fixed-effect variables to absorb |
-| `vce` | `str` | `"ols"`, `"cluster"` |
-| `cluster` | `str` | Cluster variable (required when `vce="cluster"`) |
+| `vce` | `str` or `None` | Defaults to `"cluster"` when `cluster` is supplied and `"ols"` otherwise. |
+| `cluster` | `str` | Cluster variable, required with `vce="cluster"`. A conflict with `vce="ols"` raises an error. |
+| `covariates` | `list[str]` | Additional numeric controls for the cohort-interaction regression |
+| `aweight` | `str` | Analytic weight column. Zero and missing weights are excluded. |
 
-In auto-generation mode, observations outside the requested horizon range are
-binned into the nearest endpoint. Never-treated observations remain zero in
-every generated event dummy. This matches the explicit-dummy workflow commonly
-used with the Stata command and prevents out-of-window treated observations from
-silently entering the reference category.
+With automatic generation, times outside the requested range are binned into the nearest endpoint. Choose a reference period using `omit`. Pre-generated `event_dummies` cannot be combined with `time`, `first_treat`, `horizons` or `omit`.
+
+Set `control_cohort` to 1 for controls and 0 for treated cohorts. A control can have a missing treatment date. Zero and negative treatment dates are valid on the treated rows. The model requires two categorical effects and independent event indicators with treated observations. Inspect `result.diagnostics.warnings` for any period omitted after absorption.
 
 ## Supported Result Fields
 
-Interaction-weighted event-study coefficients, standard errors, z-statistics, p-values, confidence intervals by relative time horizon.
+Each event row reports an interaction-weighted estimate, standard error, t statistic, p-value and interval. `result.variance` contains the joint covariance of the estimates, including uncertainty in the cohort weights. The underlying regression determines `fit.df_model`, `fit.df_a`, `fit.df_resid`, `fit.rank`, R-squared, RMSE and the model F test. That test concerns the cohort interactions and controls. For example, 12 clusters supply at most 11 denominator degrees of freedom.
 
 ## Planned Parameters
 
@@ -69,11 +69,7 @@ Interaction-weighted event-study coefficients, standard errors, z-statistics, p-
 ## Alignment Evidence
 
 
-- Synthetic cases: Stata validation case `w4_eventstudyinteract_basic`
-- Real-data cases: Stata validation case `w4_eventstudyinteract_real_ezunem`
-- Endpoint-binning regression: `tests/test_compat_stata_did.py`
-- Source basis: public `eventstudyinteract` release and published methodology
-- Validated by Stata 17 comparison for interaction-weighted event-study coefficients
+The [public event-study comparisons](../../tests/stata_validation/test_event_inference.py) use synthetic and EZUNEM panels. They compare all six inference fields for each event, every covariance entry and the underlying regression statistics. Options include conventional and clustered inference, analytic weights and a control variable. The [sample tests](../../tests/test_event_inference.py) check treatment at zero, negative dates, repeated indexes, invalid indicators and the cluster shorthand.
 
 ## Core Implementation
 

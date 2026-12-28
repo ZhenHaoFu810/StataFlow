@@ -2,7 +2,7 @@
 community-ado probes.
 
 Prerequisite and skip semantics:
-- No local Stata 17 executable -> collection fails with the precise reason.
+- No local Stata 17 executable -> a prerequisite fixture fails at run time.
 - Stata present but a community ado missing -> only that command's case
   skips, with the ``ssc install`` hint.
 """
@@ -13,8 +13,23 @@ import pytest
 
 from stataflow.stata_runner import StataRunner
 from stataflow.stata_runner.runner import find_stata_executable
-
+from tests.stata_validation import test_utils
 from tests.stata_validation.test_utils import PROJECT_STATA_OUTPUT, parse_stata_major_version
+
+
+@pytest.fixture(autouse=True)
+def numerical_summary(request, monkeypatch):
+    """Attach anonymous comparison counts and the worst field to the case report."""
+    stats = test_utils.ComparisonStats()
+    monkeypatch.setattr(test_utils, "_comparison_stats", stats)
+    yield
+    request.node.user_properties.extend(
+        [
+            ("compared_values", stats.count),
+            ("max_relative_error", stats.max_relative_error),
+            ("largest_error_field", stats.field),
+        ]
+    )
 
 
 @pytest.fixture(scope="session")
@@ -35,9 +50,7 @@ def stata_path() -> str:
     major_version = parse_stata_major_version(result.output_content or "")
     if major_version != 17:
         reported = "unknown" if major_version is None else str(major_version)
-        pytest.fail(
-            f"reproducible validation requires Stata 17; executable reported {reported}: {path}"
-        )
+        pytest.fail(f"reproducible validation requires Stata 17; executable reported {reported}: {path}")
     return path
 
 
@@ -62,7 +75,9 @@ def require_ado(stata_path):
         )
         PROJECT_STATA_OUTPUT.mkdir(parents=True, exist_ok=True)
         result = StataRunner(stata_path=stata_path).run_do_file(
-            do, output_dir=str(PROJECT_STATA_OUTPUT), raise_on_stata_error=True,
+            do,
+            output_dir=str(PROJECT_STATA_OUTPUT),
+            raise_on_stata_error=True,
         )
         lines = (result.output_content or "").splitlines()
         if result.succeeded and f"STATA_VALIDATION_ADO_OK {command}" in lines:

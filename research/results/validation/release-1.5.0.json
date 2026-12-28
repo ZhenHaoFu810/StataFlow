@@ -1,0 +1,1105 @@
+{
+  "version": "1.5.0",
+  "date": "2026-12-28",
+  "platform": "Windows",
+  "reference_python": {
+    "python": "3.11.7",
+    "numpy": "1.26.4",
+    "pandas": "2.3.3",
+    "scipy": "1.17.1"
+  },
+  "source_fingerprint": {
+    "method": "SHA-256 of sorted lines containing file SHA-256, two spaces, slash-separated relative path and LF. Python inputs normalized to LF.",
+    "src/stataflow/**/*.py": {
+      "file_count": 46,
+      "sha256": "e9bfcd5ac58b2983cbf9740ee5c079e61087de67525d2d52329a2311979c061a"
+    },
+    "tests/**/*.py and scripts/validation/**/*.py": {
+      "file_count": 72,
+      "sha256": "5fc67effd540425278fdd10184d7ed5d3f5fef694b5911902dc2cebe22cd5282"
+    }
+  },
+  "ordinary_suite": {
+    "passed": 1220,
+    "skipped": 0,
+    "failed": 0,
+    "errors": 0,
+    "interpreter": "3.11.7",
+    "warnings_as_errors": true,
+    "examples": 9,
+    "replications_warnings_as_errors": true,
+    "coverage": {
+      "covered_lines": 5732,
+      "num_statements": 6056,
+      "covered_branches": 2129,
+      "num_branches": 2456
+    },
+    "replications": [
+      {
+        "python": "3.10.20",
+        "numpy": "1.24.0",
+        "pandas": "2.0.0",
+        "scipy": "1.10.0",
+        "pytest": "9.2.0",
+        "statsmodels": "0.14.1",
+        "minimum_dependencies": true,
+        "passed": 1220,
+        "skipped": 0
+      },
+      {
+        "python": "3.10.20",
+        "numpy": "2.2.6",
+        "pandas": "2.3.3",
+        "scipy": "1.15.3",
+        "pytest": "9.2.0",
+        "statsmodels": "0.15.0",
+        "minimum_dependencies": false,
+        "passed": 1220,
+        "skipped": 0
+      },
+      {
+        "python": "3.11.15",
+        "numpy": "2.4.6",
+        "pandas": "2.3.3",
+        "scipy": "1.17.1",
+        "pytest": "9.2.0",
+        "statsmodels": "0.15.0",
+        "minimum_dependencies": false,
+        "passed": 1220,
+        "skipped": 0
+      },
+      {
+        "python": "3.12.13",
+        "numpy": "2.5.5",
+        "pandas": "2.3.3",
+        "scipy": "1.18.1",
+        "pytest": "9.2.0",
+        "statsmodels": "0.15.0",
+        "minimum_dependencies": false,
+        "passed": 1220,
+        "skipped": 0
+      },
+      {
+        "python": "3.13.13",
+        "numpy": "2.5.5",
+        "pandas": "2.3.3",
+        "scipy": "1.18.1",
+        "pytest": "9.2.0",
+        "statsmodels": "0.15.0",
+        "minimum_dependencies": false,
+        "passed": 1220,
+        "skipped": 0
+      },
+      {
+        "python": "3.14.4",
+        "numpy": "2.5.5",
+        "pandas": "2.3.3",
+        "scipy": "1.18.1",
+        "pytest": "9.2.0",
+        "statsmodels": "0.15.0",
+        "minimum_dependencies": false,
+        "passed": 1220,
+        "skipped": 0
+      }
+    ]
+  },
+  "stata_validation": {
+    "stata": "17 MP",
+    "processors": 1,
+    "strict": true,
+    "default_seed": 20261228,
+    "default_sortseed": 20261228,
+    "tolerance": "abs(Python - Stata) / abs(Stata) < 1e-6, exact for zero references",
+    "community_commands": {
+      "ftools": {
+        "version": "2.50.0",
+        "ado_sha256": "459666a26fdcc67b798b0a38eab3dcefa6714c4e679745f99eca945f41b3cd88"
+      },
+      "reghdfe": {
+        "version": "6.13.1",
+        "ado_sha256": "f9462bb7364055b138b223a495d4b0fd4b3c5e3bedc1fc886b75bf1546f9d66a"
+      },
+      "ppmlhdfe": {
+        "version": "2.3.3",
+        "ado_sha256": "634177e7002345eb6b17f2e42a1f4c1685ea59e3f9839dbb316452876cab8b5c"
+      },
+      "ivreghdfe": {
+        "version": "1.1.4",
+        "ado_sha256": "b52ead3626c5aab41a6d6c58f928bdfca0aa91537ff762149ef3d8b700ee04ea"
+      },
+      "ivreg2": {
+        "version": "4.1.12",
+        "ado_sha256": "218a4066a075f4a33d2b476c96dad87b554d9b02319181b0f8f3faf1ca6629df"
+      },
+      "ranktest": {
+        "version": "2.0.04",
+        "ado_sha256": "197ad146f8937e562c2e04b55a2f78d43f293ea90c5886a6d08069c8c77e6657"
+      },
+      "did_imputation": {
+        "version": "2023-11-22",
+        "ado_sha256": "107d923b53375b88fc88044f7e56fd4853a76e2e3901abcc7277e16138a944e7"
+      },
+      "eventstudyinteract": {
+        "version": "0.1 (2022-01-24)",
+        "ado_sha256": "e93d89de7321097a32bf03069745e245eced5a522aa27a5088746a289e700cb4"
+      },
+      "csdid": {
+        "version": "1.81",
+        "ado_sha256": "189a4b7c5033882798ef50daac4b1cdc84755dd6fdabc6abd62ae4cb15fde87a"
+      },
+      "csdid_estat": {
+        "version": "1.6",
+        "ado_sha256": "3804d2a88ae13935b1b1a82ff71e8e6d275fca1351a5f90dea5fb04de5230765"
+      },
+      "drdid": {
+        "version": "1.91",
+        "ado_sha256": "c3a3fd0d467359a8e7259b470397447b0d23e602ff0aeac50d77814193ad3bf0"
+      },
+      "rdrobust": {
+        "version": "10.0.0",
+        "ado_sha256": "cfc5009e2a27a921d6aba87d2989143656a25401aa4c22fe822d84c1b98ba7af"
+      },
+      "rdplot": {
+        "version": "10.0.0",
+        "ado_sha256": "9d78f546208ef624860a0adffe9d65272faeb25863456ad50f7c8fc09551d216"
+      }
+    },
+    "interpretation": "Scalar checks and array entries. Repeated comparisons include different fits. Separate checks of labels, masks, exceptions, missing fields and structural zero covariances are excluded from the numeric totals.",
+    "settings_and_exceptions": "docs/validation/reproducible-validation.md",
+    "additional_comparisons": "docs/release/known-issues.md",
+    "passed": 122,
+    "skipped": 0,
+    "failed": 0,
+    "errors": 0,
+    "compared_values": 71422,
+    "max_relative_error": 9.455956857719408e-07,
+    "families": {
+      "linear": {
+        "counts": {
+          "passed": 25,
+          "failed": 0,
+          "error": 0,
+          "skipped": 0
+        },
+        "compared_values": 6612,
+        "max_relative_error": 3.293838540369275e-07,
+        "cases": [
+          {
+            "node": "tests/stata_validation/test_builtin_commands.py::test_regress_robust",
+            "status": "passed",
+            "compared_values": 7,
+            "max_relative_error": 2.0753969334007e-15,
+            "largest_error_field": "beta[x1]"
+          },
+          {
+            "node": "tests/stata_validation/test_builtin_commands.py::test_xtreg_fe_robust",
+            "status": "passed",
+            "compared_values": 5,
+            "max_relative_error": 1.2828144790898716e-14,
+            "largest_error_field": "se[_cons]"
+          },
+          {
+            "node": "tests/stata_validation/test_builtin_commands.py::test_areg_cluster",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 2.438945358540898e-14,
+            "largest_error_field": "se[_cons]"
+          },
+          {
+            "node": "tests/stata_validation/test_additional_paths.py::test_analytic_weights_and_listwise_deletion",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 7.250572995218982e-16,
+            "largest_error_field": "beta[x2]"
+          },
+          {
+            "node": "tests/stata_validation/test_additional_paths.py::test_unbalanced_within_regression",
+            "status": "passed",
+            "compared_values": 4,
+            "max_relative_error": 6.146127406458111e-16,
+            "largest_error_field": "se[x1]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[regress-synthetic]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 1.491920636201395e-15,
+            "largest_error_field": "1.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[regress-grunfeld]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 6.159139597461554e-13,
+            "largest_error_field": "1.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[xtreg-synthetic]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 6.97516998243261e-16,
+            "largest_error_field": "x[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[xtreg-grunfeld]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 4.777090493839027e-15,
+            "largest_error_field": "1.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[areg-synthetic]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 2.8648340625751573e-15,
+            "largest_error_field": "1.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[areg-grunfeld]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 3.062237496050658e-15,
+            "largest_error_field": "1.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[within-synthetic]",
+            "status": "passed",
+            "compared_values": 1188,
+            "max_relative_error": 1.6150612200807343e-13,
+            "largest_error_field": "e[4]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[within-grunfeld]",
+            "status": "passed",
+            "compared_values": 988,
+            "max_relative_error": 1.0630327195639923e-12,
+            "largest_error_field": "ue[155]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_rank.py::test_panel_rank[synthetic]",
+            "status": "passed",
+            "compared_values": 213,
+            "max_relative_error": 3.1955822787868277e-14,
+            "largest_error_field": "two V[8]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_rank.py::test_panel_rank[grunfeld]",
+            "status": "passed",
+            "compared_values": 212,
+            "max_relative_error": 1.31813952551232e-13,
+            "largest_error_field": "few V[4]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_linear_margins[synthetic]",
+            "status": "passed",
+            "compared_values": 108,
+            "max_relative_error": 1.7623916238924933e-07,
+            "largest_error_field": "ols atmeans 1.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_linear_margins[grunfeld]",
+            "status": "passed",
+            "compared_values": 108,
+            "max_relative_error": 3.293838540369275e-07,
+            "largest_error_field": "within atmeans 2.g[3]"
+          },
+          {
+            "node": "tests/stata_validation/test_factor_layout.py::test_factor_layout[synthetic]",
+            "status": "passed",
+            "compared_values": 951,
+            "max_relative_error": 8.022905666476201e-13,
+            "largest_error_field": "5 beta[2.g#0b.j]"
+          },
+          {
+            "node": "tests/stata_validation/test_factor_layout.py::test_factor_layout[grunfeld]",
+            "status": "passed",
+            "compared_values": 951,
+            "max_relative_error": 3.4758005933398767e-13,
+            "largest_error_field": "12 beta[0.g#c.x]"
+          },
+          {
+            "node": "tests/stata_validation/test_factor_support.py::test_unavailable_contrasts[synthetic]",
+            "status": "passed",
+            "compared_values": 2,
+            "max_relative_error": 1.1997282859693061e-15,
+            "largest_error_field": "2.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_factor_support.py::test_unavailable_contrasts[grunfeld]",
+            "status": "passed",
+            "compared_values": 2,
+            "max_relative_error": 1.1031097179124156e-14,
+            "largest_error_field": "2.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_ols_inference.py::test_regress_inference[synthetic]",
+            "status": "passed",
+            "compared_values": 711,
+            "max_relative_error": 3.188698722101552e-13,
+            "largest_error_field": "cluster_aw_err_84"
+          },
+          {
+            "node": "tests/stata_validation/test_ols_inference.py::test_regress_inference[grunfeld]",
+            "status": "passed",
+            "compared_values": 747,
+            "max_relative_error": 9.335536020035841e-12,
+            "largest_error_field": "multi_p_value_2"
+          },
+          {
+            "node": "tests/stata_validation/test_ols_inference.py::test_regress_covariance_rank",
+            "status": "passed",
+            "compared_values": 263,
+            "max_relative_error": 5.254328606671734e-14,
+            "largest_error_field": "g4_0_V_3_4"
+          },
+          {
+            "node": "tests/stata_validation/test_ols_inference.py::test_regress_large_origin_and_perfect_fit",
+            "status": "passed",
+            "compared_values": 104,
+            "max_relative_error": 4.2483688375662406e-08,
+            "largest_error_field": "shift_Fp"
+          }
+        ]
+      },
+      "hdfe": {
+        "counts": {
+          "passed": 28,
+          "failed": 0,
+          "error": 0,
+          "skipped": 0
+        },
+        "compared_values": 37607,
+        "max_relative_error": 5.531359886666991e-07,
+        "cases": [
+          {
+            "node": "tests/stata_validation/test_community_commands.py::test_reghdfe_cluster",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 6.338521519273963e-14,
+            "largest_error_field": "se[_cons]"
+          },
+          {
+            "node": "tests/stata_validation/test_additional_paths.py::test_ppmlhdfe_exposure",
+            "status": "passed",
+            "compared_values": 2,
+            "max_relative_error": 1.1603760837963629e-11,
+            "largest_error_field": "se[x1]"
+          },
+          {
+            "node": "tests/stata_validation/test_slope_absorption.py::test_heterogeneous_slopes[synthetic]",
+            "status": "passed",
+            "compared_values": 2370,
+            "max_relative_error": 4.995958139963021e-08,
+            "largest_error_field": "firm##c.(calendar calendar2) residuals[155]"
+          },
+          {
+            "node": "tests/stata_validation/test_slope_absorption.py::test_heterogeneous_slopes[grunfeld]",
+            "status": "passed",
+            "compared_values": 2010,
+            "max_relative_error": 5.531359886666991e-07,
+            "largest_error_field": "firm##c.(calendar calendar2) residuals[116]"
+          },
+          {
+            "node": "tests/stata_validation/test_factor_support.py::test_singleton_reference_levels[synthetic]",
+            "status": "passed",
+            "compared_values": 46,
+            "max_relative_error": 1.1731648120748193e-11,
+            "largest_error_field": "ppml x[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_factor_support.py::test_singleton_reference_levels[grunfeld]",
+            "status": "passed",
+            "compared_values": 46,
+            "max_relative_error": 2.9165687289714064e-12,
+            "largest_error_field": "ppml 2.g[1]"
+          },
+          {
+            "node": "tests/stata_validation/test_ppml_inference.py::test_ppml_inference[robust]",
+            "status": "passed",
+            "compared_values": 2561,
+            "max_relative_error": 1.6378809561075923e-09,
+            "largest_error_field": "dydx_1_se"
+          },
+          {
+            "node": "tests/stata_validation/test_ppml_inference.py::test_ppml_inference[ols_alias]",
+            "status": "passed",
+            "compared_values": 2561,
+            "max_relative_error": 1.6378809561075923e-09,
+            "largest_error_field": "dydx_1_se"
+          },
+          {
+            "node": "tests/stata_validation/test_ppml_inference.py::test_ppml_inference[cluster]",
+            "status": "passed",
+            "compared_values": 2562,
+            "max_relative_error": 1.8444470552857125e-08,
+            "largest_error_field": "_cons_4"
+          },
+          {
+            "node": "tests/stata_validation/test_ppml_inference.py::test_ppml_inference[two_way]",
+            "status": "passed",
+            "compared_values": 2566,
+            "max_relative_error": 1.3143718105861923e-08,
+            "largest_error_field": "deviance_317"
+          },
+          {
+            "node": "tests/stata_validation/test_ppml_inference.py::test_ppml_inference[few_clusters]",
+            "status": "passed",
+            "compared_values": 2560,
+            "max_relative_error": 1.6270181906303672e-08,
+            "largest_error_field": "_cons_4"
+          },
+          {
+            "node": "tests/stata_validation/test_ppml_inference.py::test_ppml_inference[three_fe]",
+            "status": "passed",
+            "compared_values": 2561,
+            "max_relative_error": 3.0068897369671447e-07,
+            "largest_error_field": "deviance_217"
+          },
+          {
+            "node": "tests/stata_validation/test_ppml_inference.py::test_ppml_inference[screened]",
+            "status": "passed",
+            "compared_values": 2463,
+            "max_relative_error": 1.0816448320154546e-08,
+            "largest_error_field": "deviance_82"
+          },
+          {
+            "node": "tests/stata_validation/test_ppml_inference.py::test_ppml_inference[ships]",
+            "status": "passed",
+            "compared_values": 289,
+            "max_relative_error": 1.0251092345164676e-07,
+            "largest_error_field": "atmeans_1_se"
+          },
+          {
+            "node": "tests/stata_validation/test_ppml_inference.py::test_ppml_inference[county]",
+            "status": "passed",
+            "compared_values": 6948,
+            "max_relative_error": 1.8642480847237185e-07,
+            "largest_error_field": "atmeans_2_se"
+          },
+          {
+            "node": "tests/stata_validation/test_ppml_inference.py::test_ppml_factor_margins",
+            "status": "passed",
+            "compared_values": 16,
+            "max_relative_error": 2.6971116062917e-09,
+            "largest_error_field": "atmeans_4_se"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[reghdfe-synthetic]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 3.175844624314009e-15,
+            "largest_error_field": "2.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[reghdfe-grunfeld]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 5.512027492891232e-15,
+            "largest_error_field": "1.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[weighted-synthetic]",
+            "status": "passed",
+            "compared_values": 972,
+            "max_relative_error": 6.003472348752716e-08,
+            "largest_error_field": "residuals[53]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[weighted-grunfeld]",
+            "status": "passed",
+            "compared_values": 812,
+            "max_relative_error": 1.3854447835079503e-07,
+            "largest_error_field": "residuals[149]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[cluster-synthetic]",
+            "status": "passed",
+            "compared_values": 972,
+            "max_relative_error": 1.418231118239111e-07,
+            "largest_error_field": "xbd[56]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[cluster-grunfeld]",
+            "status": "passed",
+            "compared_values": 812,
+            "max_relative_error": 4.261695767595737e-10,
+            "largest_error_field": "residuals[124]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[weighted_cluster-synthetic]",
+            "status": "passed",
+            "compared_values": 972,
+            "max_relative_error": 6.003472348752716e-08,
+            "largest_error_field": "residuals[53]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[weighted_cluster-grunfeld]",
+            "status": "passed",
+            "compared_values": 812,
+            "max_relative_error": 1.3854447835079503e-07,
+            "largest_error_field": "residuals[149]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[disconnected-synthetic]",
+            "status": "passed",
+            "compared_values": 972,
+            "max_relative_error": 3.282980395471838e-13,
+            "largest_error_field": "residuals[21]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[disconnected-grunfeld]",
+            "status": "passed",
+            "compared_values": 812,
+            "max_relative_error": 5.51914679241206e-09,
+            "largest_error_field": "residuals[62]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[dkraay-synthetic]",
+            "status": "passed",
+            "compared_values": 486,
+            "max_relative_error": 1.418231118239111e-07,
+            "largest_error_field": "xbd[56]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_panel_inference[dkraay-grunfeld]",
+            "status": "passed",
+            "compared_values": 406,
+            "max_relative_error": 4.261695767595737e-10,
+            "largest_error_field": "residuals[124]"
+          }
+        ]
+      },
+      "iv": {
+        "counts": {
+          "passed": 18,
+          "failed": 0,
+          "error": 0,
+          "skipped": 0
+        },
+        "compared_values": 1703,
+        "max_relative_error": 7.405030557708615e-10,
+        "cases": [
+          {
+            "node": "tests/stata_validation/test_builtin_commands.py::test_ivregress_2sls_robust",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 2.3405442125634236e-15,
+            "largest_error_field": "beta[x1]"
+          },
+          {
+            "node": "tests/stata_validation/test_additional_paths.py::test_ivregress_cluster",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 2.3405442125634236e-15,
+            "largest_error_field": "beta[x1]"
+          },
+          {
+            "node": "tests/stata_validation/test_additional_paths.py::test_ivreghdfe_nested_cluster",
+            "status": "passed",
+            "compared_values": 4,
+            "max_relative_error": 2.5549300809435316e-15,
+            "largest_error_field": "beta[x1]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[ivregress-synthetic]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 1.7141502086763666e-14,
+            "largest_error_field": "1.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[ivregress-grunfeld]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 3.677104000937526e-13,
+            "largest_error_field": "1.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[ivreghdfe-synthetic]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 2.2784487111424497e-15,
+            "largest_error_field": "2.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_panel_inference.py::test_factor_sample[ivreghdfe-grunfeld]",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 7.135045448866013e-16,
+            "largest_error_field": "2.g[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_iv_inference.py::test_ivregress_inference[synthetic]",
+            "status": "passed",
+            "compared_values": 152,
+            "max_relative_error": 4.370929069829501e-14,
+            "largest_error_field": "ols_r2_adj"
+          },
+          {
+            "node": "tests/stata_validation/test_iv_inference.py::test_ivregress_inference[card]",
+            "status": "passed",
+            "compared_values": 146,
+            "max_relative_error": 7.405030557708615e-10,
+            "largest_error_field": "robust__cons_p_value"
+          },
+          {
+            "node": "tests/stata_validation/test_iv_inference.py::test_ivregress_multiple_endogenous",
+            "status": "passed",
+            "compared_values": 16,
+            "max_relative_error": 4.288930183333884e-14,
+            "largest_error_field": "multi_x_f_pvalue"
+          },
+          {
+            "node": "tests/stata_validation/test_iv_inference.py::test_ivreghdfe_gmm_inference[synthetic]",
+            "status": "passed",
+            "compared_values": 120,
+            "max_relative_error": 2.636403069022532e-14,
+            "largest_error_field": "robust_x_f_pvalue"
+          },
+          {
+            "node": "tests/stata_validation/test_iv_inference.py::test_ivreghdfe_gmm_inference[card]",
+            "status": "passed",
+            "compared_values": 120,
+            "max_relative_error": 7.108594750761703e-13,
+            "largest_error_field": "robust_fp"
+          },
+          {
+            "node": "tests/stata_validation/test_iv_inference.py::test_ivreghdfe_rank_and_cluster_corrections",
+            "status": "passed",
+            "compared_values": 524,
+            "max_relative_error": 1.799307933615643e-14,
+            "largest_error_field": "case6_x_ci_low"
+          },
+          {
+            "node": "tests/stata_validation/test_iv_inference.py::test_ivreghdfe_card_three_clusters",
+            "status": "passed",
+            "compared_values": 78,
+            "max_relative_error": 4.646130432683527e-12,
+            "largest_error_field": "small_smsa_ci_low"
+          },
+          {
+            "node": "tests/stata_validation/test_iv_inference.py::test_stock_yogo_size_critical_values",
+            "status": "passed",
+            "compared_values": 152,
+            "max_relative_error": 0.0,
+            "largest_error_field": "cv_2sls_1_1_10"
+          },
+          {
+            "node": "tests/stata_validation/test_iv_inference.py::test_ivreghdfe_two_fixed_effects",
+            "status": "passed",
+            "compared_values": 114,
+            "max_relative_error": 2.4633477831443286e-14,
+            "largest_error_field": "robust_x_f_pvalue"
+          },
+          {
+            "node": "tests/stata_validation/test_iv_inference.py::test_iv_scale_and_identification",
+            "status": "passed",
+            "compared_values": 175,
+            "max_relative_error": 3.994550104579579e-14,
+            "largest_error_field": "hd0_v_f_pvalue"
+          },
+          {
+            "node": "tests/stata_validation/test_iv_inference.py::test_ivreghdfe_indefinite_two_way_covariance",
+            "status": "passed",
+            "compared_values": 66,
+            "max_relative_error": 5.340932345303852e-14,
+            "largest_error_field": "s36_vxx"
+          }
+        ]
+      },
+      "glm": {
+        "counts": {
+          "passed": 9,
+          "failed": 0,
+          "error": 0,
+          "skipped": 0
+        },
+        "compared_values": 1581,
+        "max_relative_error": 8.316278570211189e-07,
+        "cases": [
+          {
+            "node": "tests/stata_validation/test_builtin_commands.py::test_logit_robust",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 9.069141237203527e-11,
+            "largest_error_field": "beta[_cons]"
+          },
+          {
+            "node": "tests/stata_validation/test_builtin_commands.py::test_poisson_robust",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 3.177869624476259e-08,
+            "largest_error_field": "beta[_cons]"
+          },
+          {
+            "node": "tests/stata_validation/test_additional_paths.py::test_probit_robust_likelihood",
+            "status": "passed",
+            "compared_values": 7,
+            "max_relative_error": 4.2169006510279833e-14,
+            "largest_error_field": "beta[x1]"
+          },
+          {
+            "node": "tests/stata_validation/test_additional_paths.py::test_poisson_cluster",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 3.177869624476259e-08,
+            "largest_error_field": "beta[_cons]"
+          },
+          {
+            "node": "tests/stata_validation/test_glm_inference.py::test_glm_model_inference",
+            "status": "passed",
+            "compared_values": 360,
+            "max_relative_error": 4.929684346500607e-07,
+            "largest_error_field": "synthetic_probit_ols_0 p_cons"
+          },
+          {
+            "node": "tests/stata_validation/test_glm_inference.py::test_poisson_large_counts",
+            "status": "passed",
+            "compared_values": 20,
+            "max_relative_error": 5.893987022970844e-08,
+            "largest_error_field": "large px"
+          },
+          {
+            "node": "tests/stata_validation/test_glm_inference.py::test_glm_core_normalized_weights",
+            "status": "passed",
+            "compared_values": 300,
+            "max_relative_error": 1.72959646492111e-11,
+            "largest_error_field": "synthetic_poisson_ols r2_p"
+          },
+          {
+            "node": "tests/stata_validation/test_glm_inference.py::test_glm_transformed_inference",
+            "status": "passed",
+            "compared_values": 228,
+            "max_relative_error": 9.946676557702385e-12,
+            "largest_error_field": "synthetic_irr row4_4"
+          },
+          {
+            "node": "tests/stata_validation/test_glm_inference.py::test_glm_factor_margins",
+            "status": "passed",
+            "compared_values": 648,
+            "max_relative_error": 8.316278570211189e-07,
+            "largest_error_field": "ships_poisson_0 atmeans 1.g wrapper[3]"
+          }
+        ]
+      },
+      "did": {
+        "counts": {
+          "passed": 28,
+          "failed": 0,
+          "error": 0,
+          "skipped": 0
+        },
+        "compared_values": 7550,
+        "max_relative_error": 9.455956857719408e-07,
+        "cases": [
+          {
+            "node": "tests/stata_validation/test_community_commands.py::test_did_imputation_calendar_cohort",
+            "status": "passed",
+            "compared_values": 12,
+            "max_relative_error": 2.4115462211358318e-08,
+            "largest_error_field": "beta[tau1]"
+          },
+          {
+            "node": "tests/stata_validation/test_did_imputation_alignment.py::test_did_imputation_complete_output",
+            "status": "passed",
+            "compared_values": 223,
+            "max_relative_error": 9.455956857719408e-07,
+            "largest_error_field": "within b[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_did_targets.py::test_did_targets[synthetic]",
+            "status": "passed",
+            "compared_values": 154,
+            "max_relative_error": 6.197481714445395e-13,
+            "largest_error_field": "wtr(weight second) tau_second table[3]"
+          },
+          {
+            "node": "tests/stata_validation/test_did_targets.py::test_did_targets[jtrain]",
+            "status": "passed",
+            "compared_values": 154,
+            "max_relative_error": 9.589428659784945e-09,
+            "largest_error_field": "wtr(weight) hetby(sector) allhorizons tau0_0 table[3]"
+          },
+          {
+            "node": "tests/stata_validation/test_did_slopes.py::test_did_slopes[synthetic]",
+            "status": "passed",
+            "compared_values": 28,
+            "max_relative_error": 3.6836105512009898e-09,
+            "largest_error_field": "unitcontrols_y table[2]"
+          },
+          {
+            "node": "tests/stata_validation/test_did_slopes.py::test_did_slopes[ezunem]",
+            "status": "passed",
+            "compared_values": 28,
+            "max_relative_error": 1.3399822080809904e-07,
+            "largest_error_field": "timecontrols_y table[2]"
+          },
+          {
+            "node": "tests/stata_validation/test_community_commands.py::test_csdid_calendar_cohort",
+            "status": "passed",
+            "compared_values": 28,
+            "max_relative_error": 3.706922607014506e-15,
+            "largest_error_field": "beta[Tm2]"
+          },
+          {
+            "node": "tests/stata_validation/test_additional_paths.py::test_eventstudyinteract_cluster",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 2.1458556841021173e-14,
+            "largest_error_field": "beta[D0]"
+          },
+          {
+            "node": "tests/stata_validation/test_additional_paths.py::test_weighted_did_cross_period_covariance",
+            "status": "passed",
+            "compared_values": 48,
+            "max_relative_error": 7.729211813759784e-09,
+            "largest_error_field": "beta[4]"
+          },
+          {
+            "node": "tests/stata_validation/test_csdid_alignment.py::test_csdid_aligned[synthetic-reg]",
+            "status": "passed",
+            "compared_values": 917,
+            "max_relative_error": 1.2414788793451644e-12,
+            "largest_error_field": "event_Tm1_cov_Tp2"
+          },
+          {
+            "node": "tests/stata_validation/test_csdid_alignment.py::test_csdid_aligned[synthetic-dripw]",
+            "status": "passed",
+            "compared_values": 917,
+            "max_relative_error": 5.622848992669034e-14,
+            "largest_error_field": "event_Tm1_cov_Tp2"
+          },
+          {
+            "node": "tests/stata_validation/test_csdid_alignment.py::test_csdid_aligned[synthetic-drimp]",
+            "status": "passed",
+            "compared_values": 917,
+            "max_relative_error": 4.3161077859313085e-08,
+            "largest_error_field": "event_Tm2_cov_Tp0"
+          },
+          {
+            "node": "tests/stata_validation/test_csdid_alignment.py::test_csdid_aligned[ezunem-reg]",
+            "status": "passed",
+            "compared_values": 515,
+            "max_relative_error": 9.60834866245983e-12,
+            "largest_error_field": "event_Tm3_cov_Tm1"
+          },
+          {
+            "node": "tests/stata_validation/test_csdid_alignment.py::test_csdid_aligned[ezunem-dripw]",
+            "status": "passed",
+            "compared_values": 515,
+            "max_relative_error": 1.6653386618019683e-12,
+            "largest_error_field": "event_Post_avg_6"
+          },
+          {
+            "node": "tests/stata_validation/test_csdid_alignment.py::test_csdid_aligned[ezunem-drimp]",
+            "status": "passed",
+            "compared_values": 515,
+            "max_relative_error": 1.3528523500998924e-10,
+            "largest_error_field": "event_Tm1_5"
+          },
+          {
+            "node": "tests/stata_validation/test_csdid_alignment.py::test_csdid_aligned[all_treated-reg]",
+            "status": "passed",
+            "compared_values": 490,
+            "max_relative_error": 2.245538958365611e-14,
+            "largest_error_field": "event_Tm2_1"
+          },
+          {
+            "node": "tests/stata_validation/test_csdid_alignment.py::test_csdid_aligned[all_treated-dripw]",
+            "status": "passed",
+            "compared_values": 490,
+            "max_relative_error": 5.611002923911e-15,
+            "largest_error_field": "event_Tm2_1"
+          },
+          {
+            "node": "tests/stata_validation/test_csdid_alignment.py::test_csdid_aligned[all_treated-drimp]",
+            "status": "passed",
+            "compared_values": 490,
+            "max_relative_error": 5.036961237380116e-13,
+            "largest_error_field": "event_Pre_avg_cov_Post_avg"
+          },
+          {
+            "node": "tests/stata_validation/test_csdid_alignment.py::test_csdid_control_rank",
+            "status": "passed",
+            "compared_values": 8,
+            "max_relative_error": 9.68976422547458e-08,
+            "largest_error_field": "se_1"
+          },
+          {
+            "node": "tests/stata_validation/test_csdid_alignment.py::test_csdid_exact_zero_selection",
+            "status": "passed",
+            "compared_values": 815,
+            "max_relative_error": 7.638706139119674e-13,
+            "largest_error_field": "pchi2"
+          },
+          {
+            "node": "tests/stata_validation/test_event_inference.py::test_event_inference[ols-synthetic]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 1.865429238410625e-12,
+            "largest_error_field": "d0[3]"
+          },
+          {
+            "node": "tests/stata_validation/test_event_inference.py::test_event_inference[ols-ezunem]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 8.39107900865772e-15,
+            "largest_error_field": "d0[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_event_inference.py::test_event_inference[cluster-synthetic]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 1.0349610131160717e-12,
+            "largest_error_field": "d0[3]"
+          },
+          {
+            "node": "tests/stata_validation/test_event_inference.py::test_event_inference[cluster-ezunem]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 8.39107900865772e-15,
+            "largest_error_field": "d0[0]"
+          },
+          {
+            "node": "tests/stata_validation/test_event_inference.py::test_event_inference[weighted-synthetic]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 2.2717186558580886e-10,
+            "largest_error_field": "d2[3]"
+          },
+          {
+            "node": "tests/stata_validation/test_event_inference.py::test_event_inference[weighted-ezunem]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 1.801607566169443e-09,
+            "largest_error_field": "F"
+          },
+          {
+            "node": "tests/stata_validation/test_event_inference.py::test_event_inference[controls-synthetic]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 2.2774897996323334e-10,
+            "largest_error_field": "d2[3]"
+          },
+          {
+            "node": "tests/stata_validation/test_event_inference.py::test_event_inference[controls-ezunem]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 1.9072513277755115e-09,
+            "largest_error_field": "F"
+          }
+        ]
+      },
+      "rd": {
+        "counts": {
+          "passed": 14,
+          "failed": 0,
+          "error": 0,
+          "skipped": 0
+        },
+        "compared_values": 16369,
+        "max_relative_error": 1.612939433607196e-09,
+        "cases": [
+          {
+            "node": "tests/stata_validation/test_rd_bandwidth.py::test_rd_auto_bandwidth[synthetic]",
+            "status": "passed",
+            "compared_values": 1008,
+            "max_relative_error": 1.1333950875405367e-09,
+            "largest_error_field": "synthetic quartic pv_rb"
+          },
+          {
+            "node": "tests/stata_validation/test_rd_bandwidth.py::test_rd_auto_bandwidth[senate]",
+            "status": "passed",
+            "compared_values": 744,
+            "max_relative_error": 1.612939433607196e-09,
+            "largest_error_field": "senate quartic pv_rb"
+          },
+          {
+            "node": "tests/stata_validation/test_rdplot.py::test_rdplot[synthetic]",
+            "status": "passed",
+            "compared_values": 8092,
+            "max_relative_error": 1.0612609014014797e-09,
+            "largest_error_field": "4.max_bin[15]"
+          },
+          {
+            "node": "tests/stata_validation/test_rdplot.py::test_rdplot[senate]",
+            "status": "passed",
+            "compared_values": 6267,
+            "max_relative_error": 7.733802210769462e-10,
+            "largest_error_field": "3.right.y[499]"
+          },
+          {
+            "node": "tests/stata_validation/test_community_commands.py::test_rdrobust_fixed_bandwidth",
+            "status": "passed",
+            "compared_values": 4,
+            "max_relative_error": 1.1358013255624095e-15,
+            "largest_error_field": "tau_cl"
+          },
+          {
+            "node": "tests/stata_validation/test_additional_paths.py::test_rdrobust_repeated_running_values",
+            "status": "passed",
+            "compared_values": 6,
+            "max_relative_error": 1.2409069982657181e-15,
+            "largest_error_field": "se_tau_rb"
+          },
+          {
+            "node": "tests/stata_validation/test_rd_inference.py::test_rd_inference[nn-synthetic]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 1.1592028752553932e-13,
+            "largest_error_field": "pv_rb"
+          },
+          {
+            "node": "tests/stata_validation/test_rd_inference.py::test_rd_inference[nn-senate]",
+            "status": "passed",
+            "compared_values": 27,
+            "max_relative_error": 1.389227892105724e-13,
+            "largest_error_field": "pv_cl"
+          },
+          {
+            "node": "tests/stata_validation/test_rd_inference.py::test_rd_inference[hc0-synthetic]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 9.496668145898323e-14,
+            "largest_error_field": "pv_rb"
+          },
+          {
+            "node": "tests/stata_validation/test_rd_inference.py::test_rd_inference[hc0-senate]",
+            "status": "passed",
+            "compared_values": 27,
+            "max_relative_error": 1.495273591192678e-13,
+            "largest_error_field": "pv_cl"
+          },
+          {
+            "node": "tests/stata_validation/test_rd_inference.py::test_rd_inference[cluster-synthetic]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 9.547770965500334e-14,
+            "largest_error_field": "pv_rb"
+          },
+          {
+            "node": "tests/stata_validation/test_rd_inference.py::test_rd_inference[cluster-senate]",
+            "status": "passed",
+            "compared_values": 27,
+            "max_relative_error": 1.333955168162988e-13,
+            "largest_error_field": "pv_cl"
+          },
+          {
+            "node": "tests/stata_validation/test_rd_inference.py::test_rd_inference[nncluster-synthetic]",
+            "status": "passed",
+            "compared_values": 35,
+            "max_relative_error": 1.0963572449586527e-13,
+            "largest_error_field": "pv_rb"
+          },
+          {
+            "node": "tests/stata_validation/test_rd_inference.py::test_rd_inference[nncluster-senate]",
+            "status": "passed",
+            "compared_values": 27,
+            "max_relative_error": 1.5074511600948007e-13,
+            "largest_error_field": "pv_cl"
+          }
+        ]
+      }
+    }
+  }
+}

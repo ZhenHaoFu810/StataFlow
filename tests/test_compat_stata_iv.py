@@ -1,11 +1,12 @@
 """Tests for compat.stata IV wrappers."""
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
-from pathlib import Path
 
-from stataflow.compat.stata import ivregress_2sls, ivreghdfe
+from stataflow.compat.stata import ivreghdfe, ivregress_2sls
 from stataflow.estimators import IV2SLS, IVAbsorbingOLS
 
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -19,24 +20,22 @@ def _make_iv_data(n=100, seed=42):
     x2 = 0.5 * z + u + rng.normal(size=n)
     x1 = rng.normal(size=n)
     y = 1.0 + 2.0 * x1 + 3.0 * x2 + u + rng.normal(size=n)
-    df = pd.DataFrame({
-        "y": y,
-        "x1": x1,
-        "x2": x2,
-        "z1": z,
-        "g1": rng.integers(0, 5, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": y,
+            "x1": x1,
+            "x2": x2,
+            "z1": z,
+            "g1": rng.integers(0, 5, size=n),
+        }
+    )
     return df
 
 
 def test_ivregress_2sls_delegation():
     df = _make_iv_data()
-    res = ivregress_2sls(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"]
-    )
-    direct = IV2SLS(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"]
-    ).fit()
+    res = ivregress_2sls(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"])
+    direct = IV2SLS(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"]).fit()
     assert res.model.command == "ivregress 2sls"
     for c in res.coefficients:
         d = next(dc for dc in direct.coefficients if dc.name == c.name)
@@ -62,30 +61,21 @@ def test_ivregress_near_collinearity_uses_shared_parameter_choice():
         instruments=["z"],
     )
 
-    assert [row.name for row in result.coefficients] == ["x2", "endog", "_cons"]
-    assert result.variance.row_names == ["x2", "endog", "_cons"]
+    assert [row.name for row in result.coefficients] == ["endog", "x2", "_cons"]
+    assert result.variance.row_names == ["endog", "x2", "_cons"]
     assert "x1" in result.diagnostics.warnings[0]
 
 
 def test_ivregress_2sls_unsupported_kwargs():
     df = _make_iv_data()
     with pytest.raises(ValueError, match="Unsupported arguments"):
-        ivregress_2sls(
-            df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-            foo=True
-        )
+        ivregress_2sls(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], foo=True)
 
 
 def test_ivreghdfe_delegation():
     df = _make_iv_data()
-    res = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="g1"
-    )
-    direct = IVAbsorbingOLS(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="g1"
-    ).fit()
+    res = ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1")
+    direct = IVAbsorbingOLS(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1").fit()
     for c in res.coefficients:
         d = next(dc for dc in direct.coefficients if dc.name == c.name)
         assert np.isclose(c.beta, d.beta, rtol=1e-10)
@@ -94,23 +84,14 @@ def test_ivreghdfe_delegation():
 def test_ivreghdfe_unsupported_kwargs():
     df = _make_iv_data()
     with pytest.raises(ValueError, match="Unsupported arguments"):
-        ivreghdfe(
-            df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-            absorb="g1", savefirst=True
-        )
+        ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1", savefirst=True)
 
 
 def test_ivreghdfe_noconstant_wrapper():
     """Wrapper noconstant=True should set has_constant=False and avoid errors."""
     df = _make_iv_data()
-    res_const = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="g1"
-    )
-    res_nocons = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="g1", noconstant=True
-    )
+    res_const = ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1")
+    res_nocons = ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1", noconstant=True)
     # ivreghdfe with absorb never reports _cons regardless of noconstant,
     # but has_constant metadata should differ
     assert res_const.model.has_constant is True
@@ -123,10 +104,7 @@ def test_ivreghdfe_noconstant_wrapper():
 def test_ivreghdfe_gmm2s_wrapper():
     """Wrapper should pass through estimator='gmm2s' and return Hansen J."""
     df = _make_iv_data()
-    res = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="g1", estimator="gmm2s"
-    )
+    res = ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1", estimator="gmm2s")
     assert hasattr(res, "hansen_j")
     assert res.hansen_j_df == 0  # exactly identified
 
@@ -134,10 +112,7 @@ def test_ivreghdfe_gmm2s_wrapper():
 def test_ivreghdfe_liml_wrapper():
     """Wrapper should pass through estimator='liml' and return k-class."""
     df = _make_iv_data()
-    res = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="g1", estimator="liml"
-    )
+    res = ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1", estimator="liml")
     assert hasattr(res, "liml_k")
     assert res.liml_k > 0
 
@@ -146,13 +121,9 @@ def test_ivreghdfe_liml_fuller_wrapper():
     """Wrapper should pass through fuller parameter."""
     df = _make_iv_data()
     res_fuller = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="g1", estimator="liml", fuller=1
+        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1", estimator="liml", fuller=1
     )
-    res_liml = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="g1", estimator="liml"
-    )
+    res_liml = ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1", estimator="liml")
     assert res_fuller.liml_k < res_liml.liml_k
 
 
@@ -160,8 +131,7 @@ def test_ivreghdfe_liml_kclass_wrapper():
     """Wrapper should pass through user-specified kclass."""
     df = _make_iv_data()
     res = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="g1", estimator="liml", kclass=0.5
+        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1", estimator="liml", kclass=0.5
     )
     assert np.isclose(res.liml_k, 0.5)
 
@@ -176,13 +146,17 @@ def test_ivreghdfe_multi_endog_weakiv():
     x1 = 0.5 * z1 + 0.3 * z2 + u + rng.normal(size=n)
     x2 = 0.3 * z1 + 0.5 * z2 + u + rng.normal(size=n)
     y = 1.0 + 2.0 * x1 + 1.5 * x2 + u + rng.normal(size=n)
-    df = pd.DataFrame({
-        "y": y, "x1": x1, "x2": x2, "z1": z1, "z2": z2,
-        "g1": rng.integers(0, 5, size=n),
-    })
-    model = IVAbsorbingOLS(
-        df, y="y", x_exog=[], x_endog=["x1", "x2"], instruments=["z1", "z2"], absorb="g1"
+    df = pd.DataFrame(
+        {
+            "y": y,
+            "x1": x1,
+            "x2": x2,
+            "z1": z1,
+            "z2": z2,
+            "g1": rng.integers(0, 5, size=n),
+        }
     )
+    model = IVAbsorbingOLS(df, y="y", x_exog=[], x_endog=["x1", "x2"], instruments=["z1", "z2"], absorb="g1")
     result = model.fit(vce="ols")
     assert not np.isnan(result.idstat)
     assert not np.isnan(result.widstat)
@@ -270,23 +244,26 @@ def test_ivreghdfe_two_way_cluster_fallback_updates_df_resid():
     u = rng.normal(size=n)
     x2 = 0.8 * z1 + 0.5 * x1 + u
     y = 1.0 + 1.2 * x1 + 0.9 * x2 + u + rng.normal(size=n)
-    df = pd.DataFrame({
-        "y": y,
-        "x1": x1,
-        "x2": x2,
-        "z1": z1,
-        "g1": g1,
-        "g2": g2,
-    })
+    df = pd.DataFrame(
+        {
+            "y": y,
+            "x1": x1,
+            "x2": x2,
+            "z1": z1,
+            "g1": g1,
+            "g2": g2,
+        }
+    )
 
-    result = IVAbsorbingOLS(
-        df,
-        y="y",
-        x_exog=["x1"],
-        x_endog=["x2"],
-        instruments=["z1"],
-        absorb="g1",
-    ).fit(vce="cluster", cluster=["g1", "g2"])
+    with pytest.warns(RuntimeWarning, match="fewer than 3 clusters"):
+        result = IVAbsorbingOLS(
+            df,
+            y="y",
+            x_exog=["x1"],
+            x_endog=["x2"],
+            instruments=["z1"],
+            absorb="g1",
+        ).fit(vce="cluster", cluster=["g1", "g2"])
 
     assert result.diagnostics.cluster_count == 3
     assert result.fit.df_resid == 2.0
@@ -303,14 +280,16 @@ def test_ivreghdfe_two_way_cluster_fallback_reuses_one_way_first_stage_and_weaki
     u = rng.normal(size=n)
     x2 = 0.8 * z1 + 0.5 * x1 + u
     y = 1.0 + 1.2 * x1 + 0.9 * x2 + u + rng.normal(size=n)
-    df = pd.DataFrame({
-        "y": y,
-        "x1": x1,
-        "x2": x2,
-        "z1": z1,
-        "g1": g1,
-        "g2": g2,
-    })
+    df = pd.DataFrame(
+        {
+            "y": y,
+            "x1": x1,
+            "x2": x2,
+            "z1": z1,
+            "g1": g1,
+            "g2": g2,
+        }
+    )
 
     model_kwargs = dict(
         data=df,
@@ -321,7 +300,8 @@ def test_ivreghdfe_two_way_cluster_fallback_reuses_one_way_first_stage_and_weaki
         absorb="g1",
     )
     one_way = IVAbsorbingOLS(**model_kwargs).fit(vce="cluster", cluster="g1", first=True)
-    two_way = IVAbsorbingOLS(**model_kwargs).fit(vce="cluster", cluster=["g1", "g2"], first=True)
+    with pytest.warns(RuntimeWarning, match="fewer than 3 clusters"):
+        two_way = IVAbsorbingOLS(**model_kwargs).fit(vce="cluster", cluster=["g1", "g2"], first=True)
 
     assert two_way.diagnostics.cluster_count == one_way.diagnostics.cluster_count == 3
     assert np.isclose(
@@ -330,6 +310,26 @@ def test_ivreghdfe_two_way_cluster_fallback_reuses_one_way_first_stage_and_weaki
         rtol=1e-10,
     )
     assert np.isclose(two_way.widstat, one_way.widstat, rtol=1e-10)
+
+
+def test_ivreghdfe_fallback_recomputes_nesting_and_records_the_effective_cluster():
+    rng = np.random.default_rng(8874)
+    n = 180
+    z = rng.normal(size=n)
+    x = z + rng.normal(size=n)
+    d = pd.DataFrame(dict(y=x + rng.normal(size=n), x=x, z=z, small=np.arange(n) % 2, region=np.arange(n) // 10))
+
+    def estimate(cluster):
+        return IVAbsorbingOLS(d, "y", [], ["x"], ["z"], absorb="small").fit(vce="cluster", cluster=cluster, first=True)
+
+    reference = estimate("region")
+    with pytest.warns(RuntimeWarning, match="fewer than 3 clusters"):
+        fit = estimate(["small", "region"])
+    assert fit.model.cluster_var == "region"
+    assert fit.model.family_metadata["requested_cluster"] == ["small", "region"]
+    assert fit.fit.df_a == reference.fit.df_a
+    assert any("region" in warning for warning in fit.diagnostics.warnings)
+    np.testing.assert_allclose(fit.variance.values, reference.variance.values, rtol=1e-12)
 
 
 def test_ivreghdfe_card_cluster_f_stat_matches_stata_small_cluster_path():
@@ -345,31 +345,23 @@ def test_ivreghdfe_card_cluster_f_stat_matches_stata_small_cluster_path():
         instruments=["nearc4"],
         absorb="age_group",
     )
-    one_way = IVAbsorbingOLS(**model_kwargs).fit(
-        vce="cluster", cluster="age_group", first=True
-    )
-    two_way = IVAbsorbingOLS(**model_kwargs).fit(
-        vce="cluster", cluster=["age_group", "south"], first=True
-    )
+    one_way = IVAbsorbingOLS(**model_kwargs).fit(vce="cluster", cluster="age_group", first=True)
+    with pytest.warns(RuntimeWarning, match="fewer than 3 clusters"):
+        two_way = IVAbsorbingOLS(**model_kwargs).fit(vce="cluster", cluster=["age_group", "south"], first=True)
 
-    # The small-cluster (G=3) Wald F-stat is numerically fragile: the rank-
-    # deficient cluster-robust covariance uses a pseudo-inverse whose details
-    # vary across BLAS/LAPACK implementations and even across one-way vs.
-    # fallback two-way paths. Stata 17 reports ~0.36 on the reference Windows
-    # machine; exact alignment is covered by Stata comparison tests. Here we
-    # only verify that both VCE paths produce a finite, positive F-stat.
-    assert np.isfinite(one_way.fit.f_stat)
-    assert np.isfinite(two_way.fit.f_stat)
-    assert one_way.fit.f_stat > 0
-    assert two_way.fit.f_stat > 0
+    # The independent restrictions chosen by ivreg2 give the same F in both paths.
+    assert one_way.fit.f_stat == pytest.approx(0.3582031201777577, rel=1e-6)
+    assert two_way.fit.f_stat == pytest.approx(one_way.fit.f_stat, rel=1e-6)
 
 
 def test_iv2sls_empty_x_no_constant_raises():
     """IV2SLS with empty x and no constant should raise ValueError."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0],
-        "z": [1.0, 2.0, 3.0],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0],
+            "z": [1.0, 2.0, 3.0],
+        }
+    )
     with pytest.raises(ValueError, match="0 columns"):
         IV2SLS(df, "y", [], [], ["z"], add_constant=False).fit()
 
@@ -379,9 +371,7 @@ def test_iv2sls_single_cluster_rejected():
     df = _make_iv_data(n=50, seed=99)
     df["cl"] = 1  # all observations in one cluster
     with pytest.raises(ValueError, match="at least 2 clusters"):
-        IV2SLS(df, "y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"]).fit(
-            vce="cluster", cluster="cl"
-        )
+        IV2SLS(df, "y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"]).fit(vce="cluster", cluster="cl")
 
 
 def test_ivreg2_robust_vce_uses_hc0_and_classic_adjusted_r2():

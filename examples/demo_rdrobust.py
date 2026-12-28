@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+
 from stataflow.compat.stata import rdrobust
 
 # Synthetic sharp RD design: treatment switches on at the cutoff c = 0.

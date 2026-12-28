@@ -43,11 +43,8 @@ def _column_widths(table: DisplayTable, width: int) -> list[int]:
     if count >= 2 and labels[-1] == "":
         # The interval heading spans its lower and upper bound columns.
         labels[-2:] = labels[-2].rsplit(" ", 1)
-    natural = [
-        max((len(row[index]) for row in table.rows), default=0)
-        for index in range(count)
-    ]
-    natural = [max(size, len(label)) for size, label in zip(natural, labels)]
+    natural = [max((len(row[index]) for row in table.rows), default=0) for index in range(count)]
+    natural = [max(size, len(label)) for size, label in zip(natural, labels, strict=True)]
     separators = 2 * (count - 1)
     excess = sum(natural) + separators - width
     widths = natural[:]

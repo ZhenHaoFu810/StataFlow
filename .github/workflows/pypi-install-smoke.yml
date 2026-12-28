@@ -6,7 +6,10 @@ on:
       expected_version:
         description: Expected stable StataFlow version on PyPI
         required: true
-        default: "1.4.0"
+        default: "1.5.0"
+
+permissions:
+  contents: read
 
 jobs:
   install:
@@ -20,7 +23,7 @@ jobs:
 
     steps:
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -41,3 +44,11 @@ jobs:
           assert stataflow.__version__ == expected, stataflow.__version__;
           assert 'site-packages' in str(path), path;
           print(f'StataFlow {installed} from {path}')"
+
+      - name: Fit a model with the published package
+        run: >-
+          python -I -c "import pandas as pd, stataflow as sf;
+          d = pd.DataFrame(dict(x=[0,1,2,0,1,2,3], g=[0,0,0,1,1,1,None], y=[1,3,4,6,4,9,-5]));
+          r = sf.regress(d,'y',['x','i.g']);
+          assert r.sample.nobs == 6 and abs(r.margins().params['x']-1.5) < 1e-10;
+          assert len(r.predict()) == 6; print(r.summary())"

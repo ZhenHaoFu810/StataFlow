@@ -3,21 +3,19 @@
 from __future__ import annotations
 
 from numbers import Real
-from typing import Optional
 
 import numpy as np
 import pandas as pd
 
-from stataflow.results.result import ResultSchema
 from stataflow.compat.stata._options import parse_cluster_vce, reject_unsupported_options
-from stataflow.estimators import OLS, FixedEffectsOLS, AbsorbingOLS
 from stataflow.compat.stata.factor_variables import (
     expand_factor_terms,
     get_underlying_vars,
     parse_absorb,
     restore_factor_omitted_rows,
 )
-
+from stataflow.estimators import OLS, AbsorbingOLS, FixedEffectsOLS
+from stataflow.results.result import ResultSchema
 
 _UNIMPLEMENTED_OPTIONS = ("beta", "eform")
 
@@ -38,8 +36,8 @@ def regress(
     x: list[str],
     *,
     vce: str = "ols",
-    cluster: Optional[str | list[str]] = None,
-    aweight: Optional[str | np.ndarray | pd.Series] = None,
+    cluster: str | list[str] | None = None,
+    aweight: str | np.ndarray | pd.Series | None = None,
     noconstant: bool = False,
     missing: str = "drop",
     **kwargs,
@@ -74,7 +72,7 @@ def regress(
     if aweight is not None and isinstance(aweight, str):
         screen_vars.append(aweight)
     screen_vars = list(dict.fromkeys(screen_vars))
-    data_expanded, x_expanded = expand_factor_terms(data, x, screen_vars=screen_vars)
+    data_expanded, x_expanded = expand_factor_terms(data, x, screen_vars=screen_vars, sample_weights=weights)
 
     model = OLS(
         data=data_expanded,
@@ -85,9 +83,7 @@ def regress(
         weight_type=weight_type,
         missing=missing,
     )
-    return restore_factor_omitted_rows(
-        model.fit(vce=vce, cluster=cluster, alpha=alpha), data_expanded
-    )
+    return restore_factor_omitted_rows(model.fit(vce=vce, cluster=cluster, alpha=alpha), data_expanded)
 
 
 def xtreg_fe(
@@ -97,7 +93,7 @@ def xtreg_fe(
     *,
     fe: str,
     vce: str = "ols",
-    cluster: Optional[str | list[str]] = None,
+    cluster: str | list[str] | None = None,
     constant: bool = True,
     missing: str = "drop",
     **kwargs,
@@ -133,9 +129,7 @@ def xtreg_fe(
         add_constant=constant,
         missing=missing,
     )
-    return restore_factor_omitted_rows(
-        model.fit(vce=vce, cluster=cluster, alpha=alpha), data_expanded
-    )
+    return restore_factor_omitted_rows(model.fit(vce=vce, cluster=cluster, alpha=alpha), data_expanded)
 
 
 def areg(
@@ -145,8 +139,8 @@ def areg(
     *,
     absorb: str,
     vce: str = "ols",
-    cluster: Optional[str | list[str]] = None,
-    aweight: Optional[str | np.ndarray | pd.Series] = None,
+    cluster: str | list[str] | None = None,
+    aweight: str | np.ndarray | pd.Series | None = None,
     noconstant: bool = False,
     missing: str = "drop",
     **kwargs,
@@ -193,19 +187,13 @@ def areg(
     if aweight is not None and isinstance(aweight, str):
         screen_vars.append(aweight)
     screen_vars = list(dict.fromkeys(screen_vars))
-    data_expanded, x_expanded = expand_factor_terms(data, x, screen_vars=screen_vars)
+    weights = data[aweight].values if isinstance(aweight, str) else aweight
+    data_expanded, x_expanded = expand_factor_terms(
+        data, x, screen_vars=screen_vars, sample_weights=None if weights is None else np.asarray(weights)
+    )
     absorb_parsed = parse_absorb(absorb)
     if len(absorb_parsed) > 1:
         raise ValueError("areg supports only a single absorb variable")
-
-    weight_type = None
-    weights = None
-    if aweight is not None:
-        weight_type = "aweight"
-        if isinstance(aweight, str):
-            weights = data[aweight].values
-        else:
-            weights = np.asarray(aweight)
 
     model = AbsorbingOLS(
         data=data_expanded,
@@ -215,8 +203,6 @@ def areg(
         add_constant=not noconstant,
         missing=missing,
         weights=weights,
-        weight_type=weight_type,
+        weight_type="aweight" if aweight is not None else None,
     )
-    return restore_factor_omitted_rows(
-        model.fit(vce=vce, cluster=cluster, alpha=alpha), data_expanded
-    )
+    return restore_factor_omitted_rows(model.fit(vce=vce, cluster=cluster, alpha=alpha), data_expanded)

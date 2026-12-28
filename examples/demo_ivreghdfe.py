@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+
 from stataflow.compat.stata import ivreghdfe
 
 # Synthetic panel data with an endogenous regressor
@@ -22,15 +23,17 @@ x_endog = 0.6 * z + u + rng.normal(0, 0.5, n)
 x_exog = rng.normal(0, 1, n)
 y = fe_u + fe_t + 0.8 * x_endog + 0.3 * x_exog + u
 
-df = pd.DataFrame({
-    "y": y,
-    "x_exog": x_exog,
-    "x_endog": x_endog,
-    "z1": z,
-    "z2": z + rng.normal(0, 0.3, n),  # second instrument
-    "unit_id": units,
-    "period": periods,
-})
+df = pd.DataFrame(
+    {
+        "y": y,
+        "x_exog": x_exog,
+        "x_endog": x_endog,
+        "z1": z,
+        "z2": z + rng.normal(0, 0.3, n),  # second instrument
+        "unit_id": units,
+        "period": periods,
+    }
+)
 
 result = ivreghdfe(
     df,

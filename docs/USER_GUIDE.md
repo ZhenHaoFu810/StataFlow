@@ -1,384 +1,257 @@
 # StataFlow User Guide
 
-[简体中文](./USER_GUIDE.zh-CN.md)
+[简体中文](./USER_GUIDE.zh-CN.md) · [Cookbook](./cookbook.md) · [Command support](./command-support-matrix/README.md)
 
-## 1. What is StataFlow?
+StataFlow fits econometric models to pandas DataFrames. Start with a command
+such as `regress` or `logit`. The returned object gives you the estimation
+sample, coefficient table and covariance matrix. On supported models you can
+also predict and compute marginal effects directly from that result.
 
-StataFlow (`stataflow`) is a Python econometrics toolkit that reproduces **Stata 17** estimation results with high precision. It is designed for researchers, data scientists, and economists who want to run Stata-equivalent regressions in Python.
+## Install
 
-StataFlow provides **two usage layers**:
-
-- **`stataflow.compat.stata`** — Stata-compatible command functions (`regress()`, `reghdfe()`, `logit()`, etc.). Recommended for most users. The syntax closely mirrors Stata.
-- **`stataflow` (core estimators)** — Python-native estimator classes (`OLS`, `Logit`, `PPMLHDFE`, etc.). For advanced users who need programmatic control, post-estimation, and integration with Python data pipelines.
-
-Every public command is validated through **Stata 17 comparison**: identical synthetic and real datasets are run in Stata and Python, with field-level comparison of coefficients, standard errors, t-statistics, and fit statistics.
-
-## 2. Installation
-
-**Requirements:** Python 3.10+, NumPy, pandas, SciPy, scikit-learn, PyYAML.
+Use Python 3.10 or newer. Installation brings in NumPy, pandas and SciPy.
+You need Stata 17 only to reproduce the live comparison tests.
 
 ```bash
-pip install StataFlow
+python -m pip install StataFlow
+python -m pip show StataFlow
 ```
 
-For development (editable install from source):
+For an editable development install, run `python -m pip install -e ".[dev]"`
+from a checkout of the [repository](https://github.com/ZhenHaoFu810/StataFlow).
 
-```bash
-git clone https://github.com/ZhenHaoFu810/StataFlow.git
-cd StataFlow
-pip install -e .
-```
+## Fit a model and check its sample
 
-**Verify installation:**
+Every Python block in this guide runs independently. Here a wage equation
+allows the return to experience to differ across two groups. The outcome is
+missing on one row. Keep the original row order when using the sample mask.
 
 ```python
-import stataflow
-print(stataflow.__version__)
-```
-
-> **Note:** A local Stata 17 installation is needed only to run the reproducible validation cases. The package itself does not require Stata for normal use.
-
-## 3. Core Concepts: From Stata to Python
-
-### 3.1 DataFrames replace Stata's in-memory data
-
-In Stata, data lives in memory after `use`. In Python, data lives in a `pandas.DataFrame`:
-
-```python
-import pandas as pd
-
-# Read Stata .dta
-df = pd.read_stata("mydata.dta")
-
-# Read CSV
-df = pd.read_csv("mydata.csv")
-
-# Inspect
-df.head(10)       # First 10 rows (like browse)
-df.describe()     # Summary statistics (like summarize)
-```
-
-### 3.2 Command parameter mapping
-
-| Stata syntax | StataFlow (Python) | Notes |
-|---|---|---|
-| `reg y x1 x2` | `regress(df, y="y", x=["x1", "x2"])` | `x` must be a list |
-| `reg y x1 x2, robust` | `regress(df, y="y", x=["x1", "x2"], vce="robust")` | |
-| `reg y x1 x2, cluster(id)` | `regress(df, y="y", x=["x1", "x2"], vce="cluster", cluster="id")` | |
-| `absorb(firm year)` | `absorb="firm year"` or `absorb=["firm", "year"]` | Both forms work |
-| `i.group##c.x` | `x=["i.group##c.x"]` | Factor syntax supported |
-| `[aw=w]` | `aweight="w"` | Available only on commands that document `aweight` |
-
-### 3.3 Reading results
-
-Most Stata-compatible estimation wrappers return a `ResultSchema` object.
-`csdid()` is the exception: it returns a fitted `CSDID` model whose `.result`,
-`.summary()`, and `.display()` expose the default event aggregation. The
-easiest way to inspect a `ResultSchema` result is:
-
-```python
-result = regress(df, y="wage", x=["edu", "exper"], vce="robust")
-
-# Complete, command-aware table with 95% confidence intervals
-result.display()
-
-# Compact output or no confidence intervals
-result.display(detail="compact")
-result.display(show_ci=False)
-
-# Text and HTML return values
-text = result.summary(width=100)
-html = result.to_html()
-```
-
-The interval heading uses the confidence level from the fit. For example,
-`regress(df, y="wage", x=["edu"], level=90)` displays 90% in text and HTML.
-Use `result.to_dict()` for an independent, editable snapshot or
-`result.to_json()` to archive it. `ResultSchema.from_json(...)` restores the
-reported values and confidence level. Older archives without a recorded level
-display the saved endpoints under a generic confidence-interval heading.
-
-For programmatic access:
-
-```python
-for c in result.coefficients:
-    print(f"{c.name}: b={c.beta:.6f}, se={c.std_err:.6f}, t={c.t_stat:.2f}, p={c.p_value:.3f}")
-
-print(f"R2 = {result.fit.r2:.4f}")
-print(f"N = {result.sample.nobs}")
-
-# In Jupyter/IPython, evaluating the result renders the HTML table.
-result
-```
-
-## 4. Your First Model (5-Minute Walkthrough)
-
-```python
-import pandas as pd
 import numpy as np
-from stataflow.compat.stata import regress
+import pandas as pd
+from stataflow import regress
 
-# 1. Create some data
 rng = np.random.default_rng(42)
-df = pd.DataFrame({
-    "wage": 5 + 1.5 * rng.normal(0, 1, 500) + rng.normal(0, 0.5, 500),
-    "edu": rng.normal(12, 3, 500),
-    "exper": rng.normal(10, 5, 500),
-    "state": rng.choice(["CA", "TX", "NY", "FL"], 500),
-})
-df.loc[rng.choice(500, 20, replace=False), "wage"] = np.nan  # Some missing
+years = rng.uniform(0, 20, 240)
+group = rng.integers(0, 2, 240)
+wage = 12 + 2 * group + (0.5 + 0.25 * group) * years + rng.normal(size=240)
+df = pd.DataFrame({"wage": wage, "years": years, "group": group})
+df.loc[7, "wage"] = np.nan
 
-# 2. Simple OLS
-result = regress(df, y="wage", x=["edu", "exper"])
-print(result.summary())
-
-# 3. OLS with robust SE
-result_robust = regress(df, y="wage", x=["edu", "exper"], vce="robust")
-
-# 4. OLS with cluster SE
-result_cluster = regress(df, y="wage", x=["edu", "exper"],
-                         vce="cluster", cluster="state")
-
-# 5. Extract to pandas DataFrame
-coef_df = pd.DataFrame([
-    {"var": c.name, "beta": c.beta, "se": c.std_err,
-     "t": c.t_stat, "p": c.p_value}
-    for c in result_robust.coefficients
-])
-print(coef_df)
-
-# 6. Export to CSV
-coef_df.to_csv("results.csv", index=False)
+fit = regress(df, y="wage", x=["i.group##c.years"], vce="robust", level=90)
+fit.display(detail="compact")
+mask = np.asarray(fit.sample.sample_mask)
+assert mask.sum() == fit.sample.nobs == 239
+used = df.loc[mask].copy()
+used["fitted"] = fit.predict()
+used["residual"] = fit.predict("residuals")
+np.testing.assert_allclose(used["fitted"] + used["residual"], used["wage"])
+print(used.head())
+print(fit.diagnostics.warnings)
 ```
 
-## 5. Choosing the Right Command
+`years` gives the slope for group 0. Add the `1.group#c.years` coefficient
+to get the slope for group 1. The default `predict()` returns the linear
+predictor (`"xb"`) for the retained rows. To preserve all original rows,
+assign with `df.loc[mask, "fitted"] = fit.predict()`.
 
-| I want to... | Use this command | Status |
+To use your own data, replace the data creation step with
+`pd.read_csv("wages.csv")` or `pd.read_stata("wages.dta", convert_categoricals=False)`.
+Keeping numeric codes from Stata preserves the meaning of an explicit
+reference level such as `ib2.region`. Use `x=["years"]` for a single regressor.
+`rdrobust` takes one running variable as a string instead.
+
+## Choose a command
+
+The estimation functions below are available from both `stataflow` and
+`stataflow.compat.stata`. Follow a command link for supported options, return
+fields, validation cases and limitations.
+
+| Goal | Command | Key inputs |
 |---|---|---|
-| Run a simple OLS regression | `regress()` | Stable |
-| Control for one fixed effect | `areg()` or `xtreg_fe()` | Stable |
-| Control for multiple fixed effects (HDFE) | `reghdfe()` | Beta |
-| Run 2SLS with IV | `ivregress_2sls()` | Stable |
-| Run IV + multiple fixed effects | `ivreghdfe()` | Beta |
-| Model a binary outcome (0/1) | `logit()` or `probit()` | Stable |
-| Model count data | `poisson()` | Stable |
-| Count data + multiple fixed effects | `ppmlhdfe()` | Beta |
-| Estimate treatment effects with staggered adoption (DID) | `did_imputation()`, `csdid()`, `eventstudyinteract()` | Beta |
-| Run a regression discontinuity design | `rdrobust()` | Beta |
+| Ordinary least squares | [regress](./command-support-matrix/regress.md) | `x=["age", "i.region"]` |
+| Panel fixed effects | [xtreg_fe](./command-support-matrix/xtreg-fe.md) | `fe="firm"` |
+| Absorb one effect | [areg](./command-support-matrix/areg.md) | `absorb="firm"` |
+| Multiple fixed effects | [reghdfe](./command-support-matrix/reghdfe.md) | `absorb=["firm", "year"]` |
+| Instrumental variables | [ivregress_2sls](./command-support-matrix/ivregress-2sls.md), [ivreghdfe](./command-support-matrix/ivreghdfe.md) | `x_exog`, `x_endog` and excluded `instruments`. Add `absorb` for the latter. |
+| Binary outcomes | [logit](./command-support-matrix/logit.md), [probit](./command-support-matrix/probit.md) | Numeric outcome with both 0 and 1 |
+| Counts or nonnegative outcomes | [poisson](./command-support-matrix/poisson.md), [ppmlhdfe](./command-support-matrix/ppmlhdfe.md) | Use PPML with `absorb` for fixed effects |
+| Staggered adoption | [did_imputation](./command-support-matrix/did-imputation.md), [eventstudyinteract](./command-support-matrix/eventstudyinteract.md), [csdid](./command-support-matrix/csdid.md) | Check the cohort coding for each command |
+| Regression discontinuity | [rdrobust](./command-support-matrix/rdrobust.md) | `x="score"` and cutoff `c` |
 
-See the [Command Support Matrix](./command-support-matrix/README.md) for exact supported parameters per command.
+Most estimation commands return a `ResultSchema`. `csdid` returns a fitted
+model. Use `model.result` for its event study or `model.estat("simple")` for
+the overall post-treatment estimate. The plotting helper
+`stataflow.compat.stata.rdplot` returns a dictionary of plotting data.
 
-## 6. The Two API Layers
+## Read and archive a fitted result
 
-### 6.1 Stata-compatible command layer (recommended)
+`display()` prints a table, `summary(width=100)` returns text, and
+`to_html()` returns HTML for a notebook or report. Use `show_ci=False` to
+hide confidence intervals. For `regress`, `xtreg_fe` and `areg`, `level=90`
+sets the coefficient interval to 90%. The interval heading follows the saved
+level. Older archives without a recorded level keep the original endpoints
+under a generic heading.
 
-Import from `stataflow.compat.stata`:
-
-```python
-from stataflow.compat.stata import regress, reghdfe, logit, ivregress_2sls
-
-result = regress(df, y="wage", x=["edu", "exper"], vce="robust")
-result = reghdfe(df, y="wage", x=["edu", "exper"],
-                 absorb="firm_id year", vce="cluster", cluster="state")
-result = logit(df, y="inlf", x=["nwifeinc", "educ", "exper"])
-result = ivregress_2sls(df, y="lwage", x_exog=["edu"],
-                         x_endog=["exper"], instruments=["age", "kidslt6"],
-                         vce="robust")
-```
-
-Returns a `ResultSchema` with `.coefficients`, `.fit`, `.sample`, `.summary()`.
-
-For IV commands, request first-stage diagnostics with `first=True`. They are
-stored in the typed `result.iv.first_stage` list and included in full display:
+Use the native estimator when fitting multiple specifications to the same
+columns. Each in-memory result keeps the fitted state for its own sample.
 
 ```python
-result = ivregress_2sls(
-    df, y="lwage", x_exog=["edu"], x_endog=["exper"],
-    instruments=["age", "kidslt6"], vce="robust", first=True
-)
-result.display()
-for stage in result.iv.first_stage:
-    print(f"{stage['name']}: partial R2={stage['partial_r2']:.4f}, "
-          f"F={stage['f_stat']:.2f}")
+import numpy as np
+import pandas as pd
+from stataflow import OLS
+from stataflow.results import ResultSchema
+
+rng = np.random.default_rng(15)
+x = rng.normal(size=100)
+df = pd.DataFrame({"y": 1 + x + rng.normal(size=100), "x": x,
+                   "firm": np.repeat(np.arange(20), 5)})
+df.loc[0, "firm"] = np.nan
+model = OLS(df, y="y", x=["x"])
+clustered = model.fit(vce="cluster", cluster="firm")
+robust = model.fit(vce="robust")
+assert len(clustered.predict()) == 99 and len(robust.predict()) == 100
+
+payload = clustered.to_json()
+saved = ResultSchema.from_json(payload)
+saved.validate()
+table = pd.DataFrame(saved.to_dict()["coefficients"]).set_index("name")
+names = saved.variance.row_names
+cov = pd.DataFrame(saved.variance.values, index=names, columns=names)
+print(table.loc["x", ["beta", "std_err", "p_value", "ci_low", "ci_high"]])
+print(cov.loc["x", "x"], saved.fit.model_test, saved.fit.model_pvalue)
+print(saved.summary(width=100))
 ```
 
-Weak-identification and overidentification diagnostics are available through
-`result.iv` when applicable.
+- `to_dict()` makes an independent copy of the public fields. `to_json()`
+  encodes nonfinite numbers as JSON `null`. Both exports omit the fitted
+  estimator and in-memory attachments such as saved fixed effects. Compute
+  predictions and margins before exporting if you will need them later.
+- Use `saved.fit.model_test`, `saved.fit.model_stat` and
+  `saved.fit.model_pvalue` to identify the model test.
+  An F statistic may be unavailable because the command uses a chi-square
+  test or because the covariance matrix has insufficient rank. Check
+  `saved.diagnostics.warnings` and handle `None` before formatting optional
+  statistics.
+- Coefficient `t_stat` stores the reported t or z statistic. Look at the
+  table heading. Check `is_base` and `is_omitted` before using a row in a
+  calculation. Missing coefficient inference can appear as `NaN`. A zero
+  placeholder for an omitted level provides no evidence about its effect.
+- Use `variance.row_names` to index the covariance matrix. In logit and
+  Poisson ratio displays, the stored covariance stays on the original
+  coefficient scale. PPML with `eform=True` transforms the reported
+  covariance as well. Fit without exponentiation for log-scale contrasts.
 
-### 6.2 Core estimator layer (advanced)
+## Predict from original columns and report effects
 
-Import from `stataflow`:
+Use `i.` for a nonnegative integer category and `c.` for a continuous variable.
+The command layer expands these terms. Native classes take the concrete design
+columns. In the example, the reference category is 1. The new data contains
+only groups 0 and 2. Prediction retains the original reference group.
 
 ```python
-from stataflow import OLS, AbsorbingOLS, Logit, PPMLHDFE
+import numpy as np
+import pandas as pd
+from stataflow import logit
 
-model = OLS(data=df, y="wage", x=["edu", "exper"])
-result = model.fit(vce="robust")
-predictions = model.predict(type="xb")
+rng = np.random.default_rng(17)
+x = rng.normal(size=450)
+g = np.arange(450) % 3
+eta = -0.6 + 0.4 * g + (0.5 + 0.15 * g) * x
+df = pd.DataFrame({"y": rng.binomial(1, 1 / (1 + np.exp(-eta))), "x": x, "g": g})
+fit = logit(df, y="y", x=["ib1.g##c.x"], vce="robust")
 
-model = AbsorbingOLS(data=df, y="wage", x=["edu"], absorb="firm_id")
-result = model.fit(vce="cluster", cluster="state")
+new = pd.DataFrame({"g": [0, 2], "x": [1.0, 1.0]})
+print(fit.predict("pr", newdata=new))
+ame = fit.margins("dydx")
+at_mean = fit.margins("atmeans")
+print(pd.DataFrame({"effect": ame.params, "se": ame.bse, "p": ame.pvalues}))
+print(ame.conf_int["x"], at_mean.params["x"])
 ```
 
-Use this layer when you need:
-- `predict()` with multiple types (`xb`, `mu`, `pr`, `residuals`, `stdp`)
-- `margins()` for AME and MEM
-- Programmatic iteration over models
-- Direct integration with Python ML pipelines
+`"dydx"` averages over the estimation sample. For `x` it averages the
+derivative of predicted probability. For `2.g` it changes each observation's
+group from 1 to 2, recalculates interactions and averages the probability
+change. `"atmeans"` evaluates effects at the covariate means. The two answers
+can differ in a nonlinear model. Margins intervals use 95%.
 
-## 7. Factor Variables
+| Term | Interpretation |
+|---|---|
+| `i.g`, `ib1.g` | Use the smallest observed category by default, or explicitly set 1 as the base. |
+| `o2.g` | Omit level 2 as a standalone indicator. In interactions Stata expands this modifier like `i.g`. |
+| `i.g#c.x` | With no separate `x`, fit a slope for every group. A name such as `0b.g#c.x` can be an estimated slope. |
+| `i.g##c.x` | Include both main effects and the interaction. Slopes for other groups differ from the reference slope by their interaction coefficients. |
+| `c.x##c.x` | Include `x` and its square. |
 
-StataFlow supports Stata-style factor variable notation in all `x` arguments:
+Bare names inside `#` and `##` are continuous in StataFlow. Spell out the
+prefixes when porting a Stata formula. Use the same explicit base consistently.
+Mixed `#` and `##` in a single expression and time-series operators such as
+`L.x` are unsupported. For interaction margins, include both main effects and
+use two-way terms. An empty cell can make a contrast unestimable. Check for
+missing effects and standard errors.
 
-| Pattern | Meaning | Example |
-|---|---|---|
-| `i.var` | Create dummy variables from categorical | `i.state` |
-| `ibN.var` | Set base category to N | `ib2.state` |
-| `oN.var` | Omit category N | `o3.state` |
-| `c.var` | Explicitly treat as continuous | `c.age` |
-| `var1#var2` | Interaction only | `state#post` |
-| `var1##var2` | Main effects + interaction | `state##post` |
+### Which predictions are available?
 
-**Important defaults:**
-- Bare variables (without `i.` or `c.` prefix) inside `#` / `##` are treated as **continuous**, matching common Stata usage.
-- A bare variable as a main effect (e.g., `x=["x1"]`) is treated according to its dtype.
+| Command | Typical prediction | New data | Margins |
+|---|---|---|---|
+| `regress` | `xb`, `residuals` | Yes, include the outcome for residuals | Yes |
+| `xtreg_fe` | `xb`, panel effect `u`, full fit `xbu`, within error `e`, composite error `ue` | `xb` and `ue` only, including its alias `residuals` | Yes |
+| `areg`, `reghdfe` | `xb`, `xbd` including fixed effects, `residuals`, `stdp` | No | Yes |
+| `logit`, `probit`, `poisson` | `xb` for the index, `pr` for binary probabilities, `mu` for the mean | Yes | Yes |
+| `ppmlhdfe` | `mu` includes absorbed effects and exposure. `xb` excludes absorbed effects. | No | Average effects. See [at-means limits](./command-support-matrix/ppmlhdfe.md). |
+| `ivreghdfe` | `xb`, `xbd`, `residuals`, `stdp` | No | No |
+| `ivregress_2sls`, DID and RD | Read the reported estimates directly | No | No |
 
-**Not supported:** `L.x` / `F.x` time-series operators, `ib.` without a level. Three-way and higher-order interactions (e.g., `i.g1#i.g2#c.x3`) are supported.
+Pass raw source columns to the in-memory result for prediction. Missing
+factor values yield missing predictions and unseen categories raise an error.
+`stdp` measures uncertainty in the reported linear predictor. It excludes
+future observation noise.
 
-## 8. Post-Estimation
+## Check inference before comparing results
 
-### 8.1 Prediction (core estimator layer)
+1. **Compare the rows.** `sample.n_input_rows` counts the input rows.
+   `sample.nobs` and `sample.sample_mask` describe the sample used by the
+   command. Missing regressors, original factor inputs, cluster IDs and
+   weights can change the sample. Absorption can also remove groups with a
+   single remaining observation. For RD, read `rd.n_eff_left` and
+   `rd.n_eff_right` for counts inside the bandwidth.
+2. **Match the weights.** `regress` and `areg` take analytic weights via
+   `aweight`, including arrays aligned by position. `reghdfe` accepts an
+   analytic weight column. `ppmlhdfe` takes a probability weight column
+   via `pweight`. In `regress`, missing and zero weights drop rows and
+   positive weights are normalized to sum to the retained sample size.
+   Combining analytic weights with two-way clustering in `regress` is
+   unsupported. `rdrobust(weights=...)` multiplies the kernel by positive
+   observation weights.
+3. **Match the covariance estimator.** For one-way clustering, set
+   `vce="cluster", cluster="firm"`. Two-way clustering uses
+   `cluster=["firm", "year"]` with `regress`, `reghdfe`, `ivreghdfe` or
+   `ppmlhdfe`. Absorbing firm and year effects alone does not request
+   clustering. `xtreg_fe(vce="robust")` clusters by panel. In a two-way
+   `regress` fit, the model F retains the conventional statistic, while
+   slope inference uses the clustered covariance.
+4. **Check the test definition.** For `ivregress_2sls`, the structural
+   equation uses z statistics and typically reports a Wald chi-square.
+   `first=True` adds a separate first-stage F for each endogenous variable.
+   Read `iv.overidentification_label` together with the statistic. A
+   conventional Sargan test and a robust score test use different assumptions.
+   [The IV recipes](./cookbook.md#instrumental-variables) cover clustered
+   inference, absorbed IV and weak identification.
+5. **Verify cohort coding.** A unit ID of zero can be valid. In
+   `did_imputation` a missing first-treatment period means never treated,
+   and period zero can be a real adoption date. In `csdid` the cohort code
+   zero means never treated. Keep a separate never-treated indicator and,
+   if necessary, shift the time axis and all treated dates by the same
+   amount. See the [panel example](./cookbook.md#difference-in-differences).
 
-```python
-from stataflow import OLS, Logit, PPMLHDFE
+6. **Choose the treatment target.** By default, `did_imputation` pools
+   eligible treated rows across dates. For weighted effects by period,
+   specify `allhorizons=True`. A unit-specific trend requires sufficient
+   untreated history to identify its slope. [Weighted example](./cookbook.md#keep-imputed-effects-and-weights-in-memory)
 
-# OLS
-model = OLS(data=df, y="y", x=["x1", "x2"])
-result = model.fit()
-xb = model.predict(type="xb")          # Linear predictor
-residuals = model.predict(type="residuals")
-
-# Logit
-model = Logit(data=df, y="y_bin", x=["x1", "x2"])
-result = model.fit()
-pr = model.predict(type="pr")          # Predicted probability
-mu = model.predict(type="mu")          # Same as pr for logit
-
-# PPMLHDFE
-model = PPMLHDFE(data=df, y="count_y", x=["x1"], absorb="firm_id")
-result = model.fit()
-mu = model.predict(type="mu")          # Expected count
-pearson = model.predict(type="pearson")  # Pearson residuals
-```
-
-### 8.2 Fit statistics
-
-All `ResultSchema` objects contain fit statistics accessible via `result.fit`:
-
-```python
-print(result.fit.r2)           # R-squared
-print(result.fit.r2_adj)       # Adjusted R-squared
-print(result.fit.rmse)         # Root MSE
-print(result.fit.f_stat)       # F-statistic
-print(result.fit.ll)           # Log-likelihood (ML models)
-print(result.fit.deviance)     # Deviance (Poisson/PPML)
-```
-
-### 8.3 Known alignment residuals
-
-A small number of StataFlow outputs are expected to differ from Stata 17 within documented tolerances. These are **not bugs**; they are structural consequences of implementation choices and are governed by ADRs.
-
-| Area | Residual | Tolerance | Explanation |
-|------|----------|-----------|-------------|
-| 2-way cluster `_cons` SE (`reghdfe`, `ivreghdfe`, `ppmlhdfe`) | ~2–16% | Documented | [ADR-0003](./adr/ADR-0003-lsdv-cons-se-under-multiway-cluster.md): LSDV vs iterative-demeaning structural difference. **Slope SEs remain aligned to `< 1e-6`.** |
-| 2-way cluster rank-deficiency fallback | RuntimeWarning | Documented | When the Cameron-Gelbach-Miller meat matrix is not positive semi-definite, a PSD fix is applied. Slope SEs in non-rank-deficient cases remain exact. |
-| `ivreghdfe` cluster `stdp` when cluster nests all FEs | ~0.28% | `rtol=5e-3` | Known small-sample factor difference |
-| `ppmlhdfe` residuals | ~0.35% | `rtol=5e-3` | IRLS/HDFE convergence precision difference |
-
-### 8.4 estat commands
-
-```python
-from stataflow.postestimation import estat_summarize, estat_ic
-
-# Descriptive statistics for estimation sample
-summary = estat_summarize(result, data=df,
-                          variables=["y", "x1", "x2"],
-                          dep_var="y")
-
-# Information criteria (logit, probit, poisson, ppmlhdfe)
-result = logit(df, y="y_bin", x=["x1", "x2"])
-ic = estat_ic(result)
-print(f"AIC = {ic['aic']:.2f}, BIC = {ic['bic']:.2f}")
-```
-
-### 8.5 CSDID result contract
-
-`csdid()` returns a fitted `CSDID` model object rather than a `ResultSchema`.
-The model exposes a default displayable result (ADR-0005):
-
-```python
-from stataflow.compat.stata import csdid
-
-model = csdid(df, y="y", id="id", time="time", first_treat="first_treat")
-
-model.display()          # Stata-style table of the default (event) aggregation
-text = model.summary()   # Same table as a string
-result = model.result    # Default (event) aggregation as a ResultSchema
-
-# Explicit aggregations stay available via estat()
-simple = model.estat("simple")
-pretrend = model.estat("pretrend")
-```
-
-`model.result` is identical to `model.estat("event")`. Note that `aggtype`
-is an argument of `model.estat()`, not of the `csdid()` wrapper.
-
-## 9. FAQ / Stata Migration Troubleshooting
-
-### Q1: Where is `_cons`?
-The constant term is included by default (equivalent to Stata's behavior). It appears as `_cons` in the coefficient table. Use `noconstant=True` to suppress it.
-
-### Q2: How does StataFlow handle missing values?
-By default, any row with a missing value in `y`, `x`, weights, cluster, FE, or IV variables is dropped before estimation. This matches Stata's default listwise deletion.
-
-### Q3: Why does StataFlow hard-reject unknown parameters instead of warning?
-StataFlow never silently ignores options. If a parameter is not explicitly supported, you get a `ValueError` or `NotImplementedError`. This is a design choice: you should always know exactly what the package is doing. Check the [Command Support Matrix](./command-support-matrix/README.md) for what's supported.
-
-### Q4: How do I get cluster-robust standard errors?
-Pass `vce="cluster"` and `cluster="variable"`. For two-way clustering, pass `cluster=["var1", "var2"]`. Two-way clustering is supported on `regress`, `reghdfe`, `ivreghdfe`, and `ppmlhdfe`.
-
-> **Note:** In 2-way cluster HDFE/IV/PPML models, you may see a `RuntimeWarning` if the moment matrix is rank-deficient (for example, when one cluster dimension is small or nested within fixed effects). This is a documented fallback; slope SEs in non-rank-deficient cases remain aligned to `< 1e-6`. The constant-term SE under 2-way clustering may deviate from Stata by up to ~3% on synthetic data and ~16% on real data; see [ADR-0003](./adr/ADR-0003-lsdv-cons-se-under-multiway-cluster.md).
-
-### Q5: What weight types are supported?
-Weight support is command-specific. Use `aweight` only where the command
-support matrix lists it; other Stata weight types are not generally available.
-
-### Q6: Can I use factor variables with HDFE commands?
-Yes. Factor variable syntax works in all commands:
-```python
-reghdfe(df, y="wage", x=["i.industry##c.post"], absorb="firm_id year")
-```
-
-### Q7: Does StataFlow support multi-way (3+) clustering?
-No. Two-way clustering is supported on `regress`, `reghdfe`, `ivreghdfe`, and `ppmlhdfe`. Three-way and higher is planned but not yet implemented.
-
-### Q8: How do I reproduce a Stata `.do` file in StataFlow?
-Map each Stata command to its Python equivalent. See the [Cookbook](./cookbook.md) for copy-paste recipes with Stata equivalents side by side.
-
-### Q9: What's the difference between `xtreg_fe` and `reghdfe`?
-`xtreg_fe` is for one FE (the "panel" variable). `reghdfe` supports multiple FEs + advanced features like MAP, slopes, and Driscoll-Kraay VCE. For simple panel models with one FE, both work. For anything with 2+ FEs, use `reghdfe`.
-
-### Q10: Are the Stata community commands fully replicated?
-No. Commands like `reghdfe`, `ivreghdfe`, `ppmlhdfe`, `did_imputation`, `eventstudyinteract`, `csdid`, and `rdrobust` are implemented as **verified high-frequency subsets** — the most commonly used paths are available and verified. Uncommon options are hard-rejected. See the per-command matrices for exact coverage.
-
-## 10. Where to Go Next
-
-- **[Cookbook](./cookbook.md)** — Copy-paste recipes for every command with Stata equivalents
-- **[Command Support Matrices](./command-support-matrix/README.md)** — Exact parameter coverage per command
-- **[Examples](../examples/)** — Nine runnable demos covering all 14 public commands
-- **[Validation Evidence](../research/results/validation/evidence-summary.json)** — Machine-readable Stata 17 comparison results
-- **[README](../README.md)** — Project overview and installation
-
----
-
-*Last updated: July 2026.*
+If an option raises `ValueError` or `NotImplementedError`, check its
+[command matrix](./command-support-matrix/README.md) before changing the
+specification. For a reproducible comparison, keep the input row order,
+command arguments, package version and any diagnostic warnings with the
+saved result. The [cookbook](./cookbook.md) pairs complete Python examples
+with Stata commands. More scripts are available in [examples](../examples/).

@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "Please cite the StataFlow version you used and the underlying econometric methods."
+title: StataFlow
+type: software
+authors:
+  - family-names: Fu
+    given-names: Zhenhao
+repository-code: "https://github.com/ZhenHaoFu810/StataFlow"
+url: "https://pypi.org/project/StataFlow/"
+license: MIT
+version: "1.5.0"
+date-released: "2026-12-28"

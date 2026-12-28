@@ -10,8 +10,8 @@ import pytest
 from stataflow.display import build_document
 from stataflow.results.result import (
     CoefficientRow,
-    DIDInfo,
     DiagnosticsInfo,
+    DIDInfo,
     FitInfo,
     IVInfo,
     ModelInfo,
@@ -197,9 +197,7 @@ def test_default_width_keeps_horizontal_coefficient_table() -> None:
 def test_wrapped_coefficient_name_keeps_values_on_its_final_line() -> None:
     text = _result().summary(width=80)
     name_lines = [
-        line
-        for line in text.splitlines()
-        if line.startswith(("very_long_predict", "or_name_that_must", "_wrap"))
+        line for line in text.splitlines() if line.startswith(("very_long_predict", "or_name_that_must", "_wrap"))
     ]
 
     assert len(name_lines) == 3

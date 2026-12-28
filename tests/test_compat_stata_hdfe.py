@@ -4,32 +4,36 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stataflow.compat.stata import reghdfe, ppmlhdfe
-from stataflow.estimators import AbsorbingOLS, PPMLHDFE
+from stataflow.compat.stata import ppmlhdfe, reghdfe
+from stataflow.estimators import PPMLHDFE, AbsorbingOLS
 from stataflow.estimators._absorb_spec import AbsorbSpec
 
 
 def _make_hdfe_data(n=100, seed=42):
     rng = np.random.default_rng(seed)
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-        "g1": rng.integers(0, 5, size=n),
-        "g2": rng.integers(0, 5, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+            "g1": rng.integers(0, 5, size=n),
+            "g2": rng.integers(0, 5, size=n),
+        }
+    )
     return df
 
 
 def _make_ppml_data(n=100, seed=42):
     rng = np.random.default_rng(seed)
-    df = pd.DataFrame({
-        "y": rng.poisson(2.0, size=n),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-        "g1": rng.integers(0, 5, size=n),
-        "g2": rng.integers(0, 5, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.poisson(2.0, size=n),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+            "g1": rng.integers(0, 5, size=n),
+            "g2": rng.integers(0, 5, size=n),
+        }
+    )
     return df
 
 
@@ -149,13 +153,7 @@ def test_reghdfe_disconnected_graph_reports_missing_adjusted_r2_at_zero_df_resid
     df["x"] = rng.normal(0, 1, len(df))
     alpha = {1: 1.0, 2: 2.0, 3: -1.0, 4: -2.0}
     gamma = {1: 0.5, 2: -0.5, 3: 0.3, 4: -0.3}
-    df["y"] = (
-        1.0
-        + 2.0 * df["x"]
-        + df["firm"].map(alpha)
-        + df["year"].map(gamma)
-        + rng.normal(0, 0.1, len(df))
-    )
+    df["y"] = 1.0 + 2.0 * df["x"] + df["firm"].map(alpha) + df["year"].map(gamma) + rng.normal(0, 0.1, len(df))
 
     result = reghdfe(df, y="y", x=["x"], absorb=["firm", "year"], vce="ols")
 
@@ -236,23 +234,21 @@ def test_ppmlhdfe_unsupported_kwargs():
         ppmlhdfe(df, y="y", x=["x1"], absorb="g1", foo="bar")
 
 
-def test_ppmlhdfe_wrapper_has_no_postestimation_methods():
+def test_ppmlhdfe_wrapper_delegates_postestimation():
     df = _make_ppml_data()
     res = ppmlhdfe(df, y="y", x=["x1", "x2"], absorb=["g1", "g2"])
-    assert hasattr(res, "predict")
-    assert not hasattr(res, "margins")
+    np.testing.assert_allclose(res.predict("mu"), res._model.predict("mu"))
+    effects = res.margins()
+    assert set(effects.params) == {"x1", "x2"}
+    assert effects.params == res._model.margins().params
 
 
 def test_ppmlhdfe_eform_preserves_raw_z_and_p_values():
     df = _make_ppml_data(n=150, seed=123)
-    raw = PPMLHDFE(df, y="y", x=["x1", "x2"], absorb=["g1", "g2"]).fit(
-        vce="robust"
-    )
-    eform = PPMLHDFE(df, y="y", x=["x1", "x2"], absorb=["g1", "g2"]).fit(
-        vce="robust", eform=True
-    )
+    raw = PPMLHDFE(df, y="y", x=["x1", "x2"], absorb=["g1", "g2"]).fit(vce="robust")
+    eform = PPMLHDFE(df, y="y", x=["x1", "x2"], absorb=["g1", "g2"]).fit(vce="robust", eform=True)
 
-    for raw_coef, eform_coef in zip(raw.coefficients, eform.coefficients):
+    for raw_coef, eform_coef in zip(raw.coefficients, eform.coefficients, strict=True):
         assert np.isclose(eform_coef.beta, np.exp(raw_coef.beta), rtol=1e-10)
         assert np.isclose(
             eform_coef.std_err,
@@ -269,7 +265,7 @@ def test_ppmlhdfe_weighted_matches_unweighted_when_weights_unity():
     df["w"] = 1.0
     unweighted = PPMLHDFE(df, y="y", x=["x1", "x2"], absorb=["g1", "g2"]).fit(vce="robust")
     weighted = PPMLHDFE(df, y="y", x=["x1", "x2"], absorb=["g1", "g2"], weights="w").fit(vce="robust")
-    for u, w in zip(unweighted.coefficients, weighted.coefficients):
+    for u, w in zip(unweighted.coefficients, weighted.coefficients, strict=True):
         assert np.isclose(u.beta, w.beta, rtol=1e-10)
         assert np.isclose(u.std_err, w.std_err, rtol=1e-10)
     assert np.isclose(unweighted.fit.ll, weighted.fit.ll, rtol=1e-10)
@@ -341,12 +337,8 @@ def test_ppmlhdfe_exposure_rescaling_only_shifts_constant():
         }
     )
 
-    base_model = PPMLHDFE(
-        df, y="y", x=["x"], absorb=["group"], exposure="exposure"
-    )
-    scaled_model = PPMLHDFE(
-        df, y="y", x=["x"], absorb=["group"], exposure="exposure_scaled"
-    )
+    base_model = PPMLHDFE(df, y="y", x=["x"], absorb=["group"], exposure="exposure")
+    scaled_model = PPMLHDFE(df, y="y", x=["x"], absorb=["group"], exposure="exposure_scaled")
     base = base_model.fit(vce="robust")
     scaled = scaled_model.fit(vce="robust")
     base_params = {row.name: row.beta for row in base.coefficients}
@@ -398,8 +390,12 @@ def test_ppmlhdfe_preserves_input_rows_through_fe_separation(offset_option):
         keep &= data[offset_option].notna()
 
     expected = ppmlhdfe(
-        data.loc[keep].reset_index(drop=True), "y", ["x1"], absorb=["firm"],
-        pweight="p", **options,
+        data.loc[keep].reset_index(drop=True),
+        "y",
+        ["x1"],
+        absorb=["firm"],
+        pweight="p",
+        **options,
     )
     result = ppmlhdfe(data, "y", ["x1"], absorb=["firm"], pweight="p", **options)
 
@@ -407,7 +403,8 @@ def test_ppmlhdfe_preserves_input_rows_through_fe_separation(offset_option):
     np.testing.assert_array_equal(result.sample.sample_mask, keep)
     assert result.sample.nobs == int(keep.sum())
     np.testing.assert_allclose(
-        [row.beta for row in result.coefficients], [row.beta for row in expected.coefficients],
+        [row.beta for row in result.coefficients],
+        [row.beta for row in expected.coefficients],
     )
     np.testing.assert_allclose(result.variance.values, expected.variance.values)
     assert "Separation observations dropped: 12" in result.diagnostics.warnings
@@ -415,8 +412,10 @@ def test_ppmlhdfe_preserves_input_rows_through_fe_separation(offset_option):
         # Stata 17 ppmlhdfe with exposure(exposure) and [pw=p].
         slope = next(row for row in result.coefficients if row.name == "x1")
         np.testing.assert_allclose(
-            [slope.beta, slope.std_err], [0.059447309058969736, 0.06871496491765332],
-            rtol=1e-6, atol=0,
+            [slope.beta, slope.std_err],
+            [0.059447309058969736, 0.06871496491765332],
+            rtol=1e-6,
+            atol=0,
         )
 
 
@@ -458,6 +457,4 @@ def test_ppmlhdfe_single_cluster_rejected():
     df = _make_ppml_data(n=50, seed=99)
     df["cl"] = 1  # all observations in one cluster
     with pytest.raises(ValueError, match="at least 2 clusters"):
-        PPMLHDFE(df, y="y", x=["x1", "x2"], absorb=["g1"]).fit(
-            vce="cluster", cluster="cl"
-        )
+        PPMLHDFE(df, y="y", x=["x1", "x2"], absorb=["g1"]).fit(vce="cluster", cluster="cl")

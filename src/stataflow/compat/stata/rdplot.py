@@ -24,7 +24,11 @@ def rdplot(
     **kwargs,
 ) -> dict:
     """
-    Stata-compatible wrapper for RD plot companion command.
+    Compute binned data and two fitted curves for an RD plot.
+
+    At least 20 complete observations are required, with enough distinct
+    running values on each side to identify the polynomial. The returned
+    data can be used with a plotting library of your choice.
 
     Parameters
     ----------
@@ -34,26 +38,29 @@ def rdplot(
     x : str
         Running variable.
     c : float, default 0.0
-        Cutoff.
+        Finite cutoff strictly inside the observed range. Ties go right.
     p : int, default 4
-        Polynomial order for local polynomial fit.
+        Nonnegative integer order for the local polynomial.
     nbins : tuple[int, int] or int or None
-        Manual bin counts (left, right) or single count for both sides.
+        Positive integer counts (left, right) or one count for both sides.
+        Omit for automatic selection. A constant outcome needs one bin.
     binselect : str, default "esmv"
         Bin selection method. Supported: "esmv", "qsmv".
     kernel : str, default "uniform"
-        Kernel for local polynomial fit.
+        Kernel for the curves, one of uniform, triangular or Epanechnikov.
     h : float or tuple[float, float] or None
-        Bandwidth for polynomial fit. If None, uses data range.
+        Positive bandwidth for the curves. Defaults to the complete-case
+        range on each side. Bin summaries use the full screened sample.
     covs : list[str] or str or None
-        Covariate variable name(s).
+        Covariate name(s). Curves hold covariates at their sample means.
 
     Returns
     -------
     dict
         Dictionary with keys:
-        - "bins": pd.DataFrame with bin statistics (mean_x, mean_y, se_y, N)
-        - "fit": pd.DataFrame with local polynomial fit coordinates
+        - "bins": occupied bins with zero-based IDs on each side, counts,
+          bounds, means and standard errors (missing for singletons)
+        - "fit": pd.DataFrame with 500 fitted points on each side
         - "info": dict with metadata (N_l, N_r, J_star_l, J_star_r, etc.)
     """
     reject_unsupported_options("rdplot", kwargs)

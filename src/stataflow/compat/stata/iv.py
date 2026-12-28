@@ -2,21 +2,29 @@
 
 from __future__ import annotations
 
-from typing import Optional
+import pandas as pd
 
-from stataflow.results.result import ResultSchema
 from stataflow.compat.stata._options import parse_cluster_vce, reject_unsupported_options
-from stataflow.estimators import IV2SLS, IVAbsorbingOLS
 from stataflow.compat.stata.factor_variables import (
     expand_factor_terms,
     get_underlying_vars,
     parse_absorb,
     restore_factor_omitted_rows,
 )
-
+from stataflow.estimators import IV2SLS, IVAbsorbingOLS
+from stataflow.results.result import ResultSchema
 
 _UNIMPLEMENTED_OPTIONS = (
-    "level", "beta", "eform", "orthog", "endogtest", "redundant", "partial", "fwl", "wmatrix", "ffirst",
+    "level",
+    "beta",
+    "eform",
+    "orthog",
+    "endogtest",
+    "redundant",
+    "partial",
+    "fwl",
+    "wmatrix",
+    "ffirst",
 )
 
 
@@ -28,6 +36,29 @@ def _iv_vce_alias(vce: str) -> str:
     return "robust" if vce_lower == "hc1" else vce
 
 
+def _iv_design(
+    data: pd.DataFrame,
+    endog: list[str],
+    exog: list[str],
+    instruments: list[str],
+    screen_vars: list[str],
+    groups: list[str] | None = None,
+) -> tuple[pd.DataFrame, list[str], list[str], list[str]]:
+    """Use the common sample and preserve Stata's endogenous-first result order."""
+    endog_data, endogenous = expand_factor_terms(data, endog, screen_vars=screen_vars, absorb=groups)
+    if (
+        endogenous
+        and "stataflow_factor_result_layout" not in endog_data.attrs
+        and any("." in name or "#" in name for name in exog)
+    ):
+        endog_data.attrs["stataflow_factor_result_layout"] = [{"name": name, "active": name} for name in endogenous]
+    full, included = expand_factor_terms(endog_data, exog, screen_vars=screen_vars, absorb=groups)
+    layout = full.attrs.get("stataflow_factor_result_layout", [])
+    frame, excluded = expand_factor_terms(full, instruments, screen_vars=screen_vars, absorb=groups)
+    frame.attrs["stataflow_factor_result_layout"] = layout
+    return frame, endogenous, included, excluded
+
+
 def ivregress_2sls(
     data,
     y: str,
@@ -36,7 +67,7 @@ def ivregress_2sls(
     instruments: list[str],
     *,
     vce: str = "ols",
-    cluster: Optional[str] = None,
+    cluster: str | None = None,
     noconstant: bool = False,
     first: bool = False,
     missing: str = "drop",
@@ -58,11 +89,7 @@ def ivregress_2sls(
     if cluster is not None:
         screen_vars.append(cluster)
     screen_vars = list(dict.fromkeys(screen_vars))
-    data_exog, x_exog_exp = expand_factor_terms(data, x_exog, screen_vars=screen_vars)
-    data_endog, x_endog_exp = expand_factor_terms(data_exog, x_endog, screen_vars=screen_vars)
-    coefficient_layout = list(data_endog.attrs.get("stataflow_factor_result_layout", []))
-    data_inst, instruments_exp = expand_factor_terms(data_endog, instruments, screen_vars=screen_vars)
-    data_inst.attrs["stataflow_factor_result_layout"] = coefficient_layout
+    data_inst, x_endog_exp, x_exog_exp, instruments_exp = _iv_design(data, x_endog, x_exog, instruments, screen_vars)
 
     model = IV2SLS(
         data=data_inst,
@@ -73,9 +100,7 @@ def ivregress_2sls(
         add_constant=not noconstant,
         missing=missing,
     )
-    return restore_factor_omitted_rows(
-        model.fit(vce=vce, cluster=cluster, first=first), data_inst
-    )
+    return restore_factor_omitted_rows(model.fit(vce=vce, cluster=cluster, first=first), data_inst)
 
 
 def ivreghdfe(
@@ -87,7 +112,7 @@ def ivreghdfe(
     *,
     absorb: str | list[str],
     vce: str = "ols",
-    cluster: Optional[str | list[str]] = None,
+    cluster: str | list[str] | None = None,
     missing: str = "drop",
     keepsingletons: bool = False,
     noconstant: bool = False,
@@ -128,7 +153,7 @@ def ivreghdfe(
     vce = _iv_vce_alias(vce)
 
     # Support Stata-style space-separated cluster variables
-    if isinstance(cluster, str) and ' ' in cluster:
+    if isinstance(cluster, str) and " " in cluster:
         cluster = [c.strip() for c in cluster.split()]
 
     absorb_vars = parse_absorb(absorb)
@@ -145,11 +170,15 @@ def ivreghdfe(
         for s in spec.slopes:
             screen_vars.append(s)
     screen_vars = list(dict.fromkeys(screen_vars))
-    data_exog, x_exog_exp = expand_factor_terms(data, x_exog, screen_vars=screen_vars)
-    data_endog, x_endog_exp = expand_factor_terms(data_exog, x_endog, screen_vars=screen_vars)
-    coefficient_layout = list(data_endog.attrs.get("stataflow_factor_result_layout", []))
-    data_inst, instruments_exp = expand_factor_terms(data_endog, instruments, screen_vars=screen_vars)
-    data_inst.attrs["stataflow_factor_result_layout"] = coefficient_layout
+    groups = None if keepsingletons else [spec.var for spec in absorb_vars]
+    data_inst, x_endog_exp, x_exog_exp, instruments_exp = _iv_design(
+        data,
+        x_endog,
+        x_exog,
+        instruments,
+        screen_vars,
+        groups,
+    )
 
     model = IVAbsorbingOLS(
         data=data_inst,

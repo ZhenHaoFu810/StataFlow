@@ -4,29 +4,33 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stataflow.compat.stata import regress, xtreg_fe, areg
-from stataflow.estimators import OLS, FixedEffectsOLS, AbsorbingOLS
+from stataflow.compat.stata import areg, regress, xtreg_fe
+from stataflow.estimators import OLS, AbsorbingOLS, FixedEffectsOLS
 
 
 def _make_ols_data(n=100, seed=42):
     rng = np.random.default_rng(seed)
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-        "w": rng.uniform(0.5, 2.0, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+            "w": rng.uniform(0.5, 2.0, size=n),
+        }
+    )
     return df
 
 
 def _make_fe_data(n=100, seed=42):
     rng = np.random.default_rng(seed)
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-        "id": rng.integers(0, 10, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+            "id": rng.integers(0, 10, size=n),
+        }
+    )
     return df
 
 
@@ -117,9 +121,7 @@ def test_regress_unsupported_kwargs():
 def test_xtreg_fe_delegation():
     df = _make_fe_data()
     res = xtreg_fe(df, y="y", x=["x1", "x2"], fe="id")
-    direct = FixedEffectsOLS(
-        df, y="y", x=["x1", "x2"], fe="id", add_constant=True
-    ).fit()
+    direct = FixedEffectsOLS(df, y="y", x=["x1", "x2"], fe="id", add_constant=True).fit()
     assert res.model.command == "xtreg"
     for c in res.coefficients:
         d = next(dc for dc in direct.coefficients if dc.name == c.name)
@@ -143,11 +145,14 @@ def test_xtreg_fe_only_demeans_model_variables(fe_name, string_cluster):
     # Stata 17 xtreg, fe vce(cluster region) on the same 99 observations.
     slope = next(row for row in result.coefficients if row.name == "x1")
     np.testing.assert_allclose(
-        [slope.beta, slope.std_err], [-0.08989204347797262, 0.11335232440865833],
-        rtol=1e-6, atol=0,
+        [slope.beta, slope.std_err],
+        [-0.08989204347797262, 0.11335232440865833],
+        rtol=1e-6,
+        atol=0,
     )
     np.testing.assert_allclose(
-        [row.beta for row in result.coefficients], [row.beta for row in expected.coefficients],
+        [row.beta for row in result.coefficients],
+        [row.beta for row in expected.coefficients],
     )
     np.testing.assert_allclose(result.variance.values, expected.variance.values)
 
@@ -163,15 +168,15 @@ def test_xtreg_fe_defaults_to_stata_constant_reporting():
 
 def test_fe_unbalanced_panel_constant_matches_stata_17():
     """The FE constant is the observation-weighted mean of entity effects."""
-    df = pd.DataFrame({
-        "id": [1, 1, 1, 1, 2, 2, 3, 3, 3],
-        "y": [1.0, 2.1, 2.9, 4.2, 2.1, 3.0, 0.4, 1.9, 3.1],
-        "x": [0.5, 1.0, 1.5, 2.0, 1.1, 1.9, 0.1, 0.8, 1.7],
-    })
+    df = pd.DataFrame(
+        {
+            "id": [1, 1, 1, 1, 2, 2, 3, 3, 3],
+            "y": [1.0, 2.1, 2.9, 4.2, 2.1, 3.0, 0.4, 1.9, 3.1],
+            "x": [0.5, 1.0, 1.5, 2.0, 1.1, 1.9, 0.1, 0.8, 1.7],
+        }
+    )
 
-    result = FixedEffectsOLS(
-        df, y="y", x=["x"], fe="id", add_constant=True
-    ).fit(vce="ols")
+    result = FixedEffectsOLS(df, y="y", x=["x"], fe="id", add_constant=True).fit(vce="ols")
     constant = next(row for row in result.coefficients if row.name == "_cons")
 
     assert constant.beta == pytest.approx(0.19319332, rel=1e-6)
@@ -182,15 +187,15 @@ def test_fe_cluster_reporting_matches_stata_17():
     """Clustered ``xtreg, fe`` uses Stata's stored-result conventions."""
     rng = np.random.default_rng(7)
     n = 60
-    df = pd.DataFrame({
-        "id": np.repeat(np.arange(1, 11), 6),
-        "x": rng.normal(size=n),
-        "y": rng.normal(size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "id": np.repeat(np.arange(1, 11), 6),
+            "x": rng.normal(size=n),
+            "y": rng.normal(size=n),
+        }
+    )
 
-    result = FixedEffectsOLS(
-        df, y="y", x=["x"], fe="id", add_constant=True
-    ).fit(vce="cluster", cluster="id")
+    result = FixedEffectsOLS(df, y="y", x=["x"], fe="id", add_constant=True).fit(vce="cluster", cluster="id")
 
     assert result.fit.df_model == 0
     assert result.fit.r2_adj == pytest.approx(0.01306831, rel=1e-6)
@@ -209,27 +214,29 @@ def test_fe_cluster_two_slopes_stores_rank_minus_one_df_model():
     x2 = rng.normal(0, 1, n)
     entity_fe = np.repeat(rng.normal(0, 2, n_entities), n_periods)
     error = rng.normal(0, 1, n)
-    df = pd.DataFrame({
-        "id": entity_id,
-        "x1": x1,
-        "x2": x2,
-        "y": 1 + 1.5 * x1 - 2 * x2 + entity_fe + error,
-    })
+    df = pd.DataFrame(
+        {
+            "id": entity_id,
+            "x1": x1,
+            "x2": x2,
+            "y": 1 + 1.5 * x1 - 2 * x2 + entity_fe + error,
+        }
+    )
 
-    result = FixedEffectsOLS(
-        df, y="y", x=["x1", "x2"], fe="id", add_constant=True
-    ).fit(vce="cluster", cluster="id")
+    result = FixedEffectsOLS(df, y="y", x=["x1", "x2"], fe="id", add_constant=True).fit(vce="cluster", cluster="id")
 
     assert result.fit.df_model == 1
 
 
 def test_xtreg_fe_residuals_match_stata_y_minus_xb():
     """FE residuals match Stata ``predict, residuals``."""
-    df = pd.DataFrame({
-        "id": [1, 1, 1, 2, 2, 2, 3, 3],
-        "x": [0.0, 1.0, 2.0, 0.5, 1.5, 2.5, 0.2, 1.2],
-        "y": [1.0, 2.2, 3.1, -0.1, 1.2, 2.1, 2.0, 3.1],
-    })
+    df = pd.DataFrame(
+        {
+            "id": [1, 1, 1, 2, 2, 2, 3, 3],
+            "x": [0.0, 1.0, 2.0, 0.5, 1.5, 2.5, 0.2, 1.2],
+            "y": [1.0, 2.2, 3.1, -0.1, 1.2, 2.1, 2.0, 3.1],
+        }
+    )
     train = df.iloc[:6].copy()
     result = xtreg_fe(train, y="y", x=["x"], fe="id")
 
@@ -245,9 +252,7 @@ def test_xtreg_fe_residuals_match_stata_y_minus_xb():
 def test_xtreg_fe_level():
     df = _make_fe_data()
     res = xtreg_fe(df, y="y", x=["x1"], fe="id", level=90)
-    direct = FixedEffectsOLS(
-        df, y="y", x=["x1"], fe="id", add_constant=True
-    ).fit(alpha=0.10)
+    direct = FixedEffectsOLS(df, y="y", x=["x1"], fe="id", add_constant=True).fit(alpha=0.10)
     for c in res.coefficients:
         d = next(dc for dc in direct.coefficients if dc.name == c.name)
         assert np.isclose(c.beta, d.beta, rtol=1e-10)
@@ -286,7 +291,8 @@ def test_fe_within_collinear_drop_keeps_dimensions_consistent(vce, add_constant)
         len(expected_names),
         len(expected_names),
     )
-    assert result.fit.rank == 1
+    # Stata's conventional e(rank) includes the reported intercept.
+    assert result.fit.rank == 1 + int(add_constant and vce == "ols")
     assert np.isfinite(model.predict()).all()
 
 
@@ -314,9 +320,7 @@ def test_fe_near_collinearity_uses_shared_parameter_choice():
     y = 1.0 + effects + 2.5e-6 * x2 + rng.normal(scale=0.2, size=len(entity))
     df = pd.DataFrame({"y": y, "x1": x1, "x2": x2, "id": entity})
 
-    result = FixedEffectsOLS(
-        df, y="y", x=["x1", "x2"], fe="id", add_constant=True
-    ).fit()
+    result = FixedEffectsOLS(df, y="y", x=["x1", "x2"], fe="id", add_constant=True).fit()
 
     assert [row.name for row in result.coefficients] == ["x2", "_cons"]
     assert result.variance.row_names == ["x2", "_cons"]
@@ -360,15 +364,18 @@ def test_areg_unsupported_kwargs():
 # Multi-way clustering (Package D)
 # ---------------------------------------------------------------------------
 
+
 def _make_cluster_data(n=200, seed=42):
     rng = np.random.default_rng(seed)
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-        "c1": rng.integers(0, 10, size=n),
-        "c2": rng.integers(0, 8, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+            "c1": rng.integers(0, 10, size=n),
+            "c2": rng.integers(0, 8, size=n),
+        }
+    )
     return df
 
 
@@ -412,9 +419,7 @@ def test_regress_two_way_cluster_uses_conventional_model_f():
         cluster=["firm", "year"],
     )
 
-    expected_f = (result.fit.mss / result.fit.df_model) / (
-        result.fit.rss / (n - 2)
-    )
+    expected_f = (result.fit.mss / result.fit.df_model) / (result.fit.rss / (n - 2))
     assert result.fit.df_resid == n_years - 1
     assert result.fit.f_stat == pytest.approx(expected_f, rel=1e-12)
     from scipy.stats import f as f_dist
@@ -470,14 +475,16 @@ def test_regress_two_way_clustering_rejects_three_way():
 def test_regress_two_way_clustering_string_collision():
     """String cluster labels containing '__' must not cause intersection collision."""
     rng = np.random.default_rng(42)
-    df = pd.DataFrame({
-        "y": rng.normal(size=4),
-        "x1": rng.normal(size=4),
-        # Deliberately create labels that would collide with f"{a}__{b}":
-        # ('a', 'b__c') and ('a__b', 'c') both become 'a__b__c' under string concat
-        "c1": ["a", "a__b", "a", "a__b"],
-        "c2": ["b__c", "c", "c", "b__c"],
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=4),
+            "x1": rng.normal(size=4),
+            # Deliberately create labels that would collide with f"{a}__{b}":
+            # ('a', 'b__c') and ('a__b', 'c') both become 'a__b__c' under string concat
+            "c1": ["a", "a__b", "a", "a__b"],
+            "c2": ["b__c", "c", "c", "b__c"],
+        }
+    )
 
     res = regress(df, y="y", x=["x1"], vce="cluster", cluster=["c1", "c2"])
     assert res.model.cluster_var == ["c1", "c2"]
@@ -490,7 +497,7 @@ def test_two_way_clustering_tuple_factorize_distinct_pairs():
     c2 = np.array(["b__c", "c", "c", "b__c"])
     combo_to_id = {}
     combo_ids = np.empty(len(c1), dtype=int)
-    for i, pair in enumerate(zip(c1, c2)):
+    for i, pair in enumerate(zip(c1, c2, strict=True)):
         if pair not in combo_to_id:
             combo_to_id[pair] = len(combo_to_id)
         combo_ids[i] = combo_to_id[pair]
@@ -534,9 +541,7 @@ def test_xtreg_fe_robust_uses_panel_level_scores():
     """Stata ``xtreg, fe robust`` is panel-robust: V equals cluster(panel)."""
     panel_df = _w14_panel()
     robust = xtreg_fe(panel_df, y="y", x=["x1"], fe="panel_id", vce="robust")
-    clustered = xtreg_fe(
-        panel_df, y="y", x=["x1"], fe="panel_id", vce="cluster", cluster="panel_id"
-    )
+    clustered = xtreg_fe(panel_df, y="y", x=["x1"], fe="panel_id", vce="cluster", cluster="panel_id")
     np.testing.assert_allclose(
         np.asarray(robust.variance.values),
         np.asarray(clustered.variance.values),
@@ -551,12 +556,10 @@ def test_xtreg_fe_robust_uses_panel_level_scores():
 def test_fixedeffects_ols_robust_matches_panel_cluster_directly():
     """Core estimator path must match; fix cannot live only in the wrapper."""
     panel_df = _w14_panel(seed=11)
-    robust = FixedEffectsOLS(
-        panel_df, y="y", x=["x1"], fe="panel_id", add_constant=True
-    ).fit(vce="robust")
-    clustered = FixedEffectsOLS(
-        panel_df, y="y", x=["x1"], fe="panel_id", add_constant=True
-    ).fit(vce="cluster", cluster="panel_id")
+    robust = FixedEffectsOLS(panel_df, y="y", x=["x1"], fe="panel_id", add_constant=True).fit(vce="robust")
+    clustered = FixedEffectsOLS(panel_df, y="y", x=["x1"], fe="panel_id", add_constant=True).fit(
+        vce="cluster", cluster="panel_id"
+    )
     np.testing.assert_allclose(
         np.asarray(robust.variance.values),
         np.asarray(clustered.variance.values),
@@ -600,9 +603,7 @@ def test_areg_cluster_nested_nonnested_finite_sample(nested):
     """areg cluster SE must use areg-owned k_eff (not reghdfe nested write-off)."""
     df = _w14_panel()
     cl = "cluster_nested" if nested else "cluster_nonnested"
-    model = AbsorbingOLS(
-        data=df, y="y", x=["x1"], absorb="panel_id", add_constant=True
-    )
+    model = AbsorbingOLS(data=df, y="y", x=["x1"], absorb="panel_id", add_constant=True)
     result = model.fit(vce="cluster", cluster=cl)
     # Sanity: SEs finite, df_resid = G-1, both slope and intercept present.
     assert result.fit.df_resid == df[cl].nunique() - 1
@@ -637,12 +638,14 @@ def test_regress_vce_cluster_string_syntax():
     """regress should accept vce="cluster varname" Stata-style syntax."""
     rng = np.random.default_rng(99)
     n = 100
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-        "group": rng.integers(0, 10, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+            "group": rng.integers(0, 10, size=n),
+        }
+    )
     res = regress(df, y="y", x=["x1", "x2"], vce="cluster group")
     assert res.model.vcetype == "cluster"
     assert res.model.cluster_var == "group"
@@ -658,6 +661,7 @@ def test_regress_empty_x_no_constant_raises():
 def test_regress_all_missing_x_raises():
     """OLS where all x are missing should raise ValueError."""
     import numpy as np
+
     df = pd.DataFrame({"y": [1.0, 2.0], "x": [np.nan, np.nan]})
     with pytest.raises(ValueError, match="No observations remain"):
         OLS(df, "y", ["x"]).fit()
@@ -665,20 +669,24 @@ def test_regress_all_missing_x_raises():
 
 def test_fe_empty_x_raises():
     """FE with empty x should raise ValueError."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0],
-        "id": [1, 1, 2],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0],
+            "id": [1, 1, 2],
+        }
+    )
     with pytest.raises(ValueError, match="0 columns"):
         FixedEffectsOLS(df, "y", [], "id").fit()
 
 
 def test_regress_single_cluster_rejected():
     """VCE-001: cluster-robust VCE requires at least 2 clusters."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "x": [1.0, 2.0, 3.0, 4.0],
-        "clust": [1, 1, 1, 1],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "x": [1.0, 2.0, 3.0, 4.0],
+            "clust": [1, 1, 1, 1],
+        }
+    )
     with pytest.raises(ValueError, match="at least 2 clusters"):
         regress(df, y="y", x=["x"], vce="cluster clust")

@@ -1,1321 +1,696 @@
 # StataFlow Cookbook
 
-[简体中文](./cookbook.zh-CN.md)
+[简体中文](./cookbook.zh-CN.md) · [User guide](./USER_GUIDE.md) · [Command support](./command-support-matrix/README.md)
 
-This cookbook provides short, copy-pasteable recipes for common econometric tasks in StataFlow. Each recipe shows the Python code alongside the equivalent Stata command.
+Each Python block builds its own data and runs independently after
+`python -m pip install StataFlow`. The Stata commands assume the same
+columns are in memory and the relevant community commands are installed.
+To compare a recipe on your own machine, export its numeric DataFrame with
+`df.astype("float64").to_stata("recipe.dta", write_index=False)` and load it with
+`use "recipe.dta", clear` in Stata.
 
-> **Status legend:** **Stable** = synthetic + real-data verified against Stata 17; core API unlikely to change. **Beta** = high-frequency paths are verified, most major functional blocks are covered. Unsupported parameters are hard-rejected.
+- [Linear models](#linear-models)
+- [Factor variables](#factor-variables)
+- [Instrumental variables](#instrumental-variables)
+- [Generalized linear models](#generalized-linear-models)
+- [Difference-in-differences](#difference-in-differences)
+- [Regression discontinuity](#regression-discontinuity)
+- [Working with results](#working-with-results)
 
----
+## Linear models
 
-## Table of Contents
+### Audit an analytic-weighted regression
 
-- [Linear Models](#linear-models)
-- [Instrumental Variables](#instrumental-variables)
-- [Generalized Linear Models](#generalized-linear-models)
-- [Difference-in-Differences](#difference-in-differences)
-- [Regression Discontinuity](#regression-discontinuity)
-- [Factor Variables](#factor-variables)
-- [Working with Results](#working-with-results)
-
----
-
-## Linear Models
-
-### OLS with robust standard errors
+Compare conventional, robust and clustered inference using identical rows.
+Here one cluster ID is missing and two weights are unusable. The clustered
+fit supplies a common sample for the other two regressions.
 
 ```python
-from stataflow.compat.stata import regress
+import numpy as np
+import pandas as pd
+from stataflow import regress
 
-result = regress(df, y="y", x=["x1", "x2"], vce="robust")
+rng = np.random.default_rng(131)
+x = rng.normal(size=240)
+df = pd.DataFrame({
+    "y": 3 + 1.5 * x + rng.normal(size=240), "x": x,
+    "firm": np.repeat(np.arange(30), 8), "w": rng.uniform(0.2, 2, 240),
+})
+df.loc[0, "firm"] = np.nan
+df.loc[[1, 2], "w"] = [0.0, np.nan]
+
+clustered = regress(df, "y", ["x"], aweight="w", vce="cluster", cluster="firm")
+keep = np.asarray(clustered.sample.sample_mask)
+assert np.array_equal(keep, df["firm"].notna() & df["w"].gt(0))
+common = df.loc[keep]
+ordinary = regress(common, "y", ["x"], aweight="w")
+robust = regress(common, "y", ["x"], aweight="w", vce="robust")
+for result in (ordinary, robust, clustered):
+    slope = next(row for row in result.coefficients if row.name == "x")
+    print(result.model.vcetype, result.sample.nobs, slope.beta, slope.std_err,
+          result.fit.model_test, result.fit.model_stat, result.fit.df_resid)
+print(clustered.diagnostics.cluster_count, clustered.diagnostics.warnings)
 ```
 
-**Stata equivalent:**
 ```stata
-reg y x1 x2, robust
+regress y x [aw=w], vce(cluster firm)
+generate byte common = e(sample)
+regress y x if common [aw=w]
+regress y x if common [aw=w], vce(robust)
 ```
 
-### OLS with clustered standard errors
+All fits use 237 observations and the same slope. The one-way clustered
+fit uses 29 degrees of freedom for coefficient tests. The robust fit uses
+235. Analytic weights are normalized after screening, so rescaling every
+positive weight by the same constant leaves the estimates unchanged.
+An otherwise eligible row with a negative weight raises an error.
+
+For a regression through the origin, use `noconstant=True` and interpret
+R² relative to the uncentered sum of squares. For two-way clustering use
+`vce="cluster", cluster=["firm", "year"]` on an unweighted `regress` fit.
+The model F in that case follows Stata 17's conventional F. With robust or
+one-way clustered inference, a rank-deficient covariance can leave the
+joint F and p-value missing even when individual standard errors exist.
+
+### Absorb effects and recover fitted values
+
+The panel has one observation per firm and year. Compare the within
+estimator with `areg`, then add year effects. Compute the full fitted value
+and check that it includes the absorbed contribution.
 
 ```python
-result = regress(df, y="y", x=["x1", "x2"], vce="cluster", cluster="state")
-```
-
-**Stata equivalent:**
-```stata
-reg y x1 x2, cluster(state)
-```
-
-### OLS without a constant
-
-```python
-result = regress(df, y="y", x=["x1", "x2"], noconstant=True)
-```
-
-**Stata equivalent:**
-```stata
-reg y x1 x2, noconstant
-```
-
-### Weighted regression (analytic weights)
-
-```python
-result = regress(df, y="y", x=["x1", "x2"], aweight="w")
-```
-
-**Stata equivalent:**
-```stata
-reg y x1 x2 [aw=w]
-```
-
-### Single fixed effects (within estimator)
-
-```python
-from stataflow.compat.stata import xtreg_fe
-
-result = xtreg_fe(df, y="y", x=["x1", "x2"], fe="firm_id", vce="robust")
-```
-
-**Stata equivalent:**
-```stata
-xtreg y x1 x2, fe robust
-```
-
-### Single absorbed variable (areg-style)
-
-```python
-from stataflow.compat.stata import areg
-
-result = areg(
-    df, y="y", x=["x1", "x2"],
-    absorb="firm_id", vce="cluster", cluster="state"
-)
-```
-
-**Stata equivalent:**
-```stata
-areg y x1 x2, absorb(firm_id) cluster(state)
-```
-
-### Two-way fixed effects with reghdfe
-
-```python
-from stataflow.compat.stata import reghdfe
-
-result = reghdfe(
-    df,
-    y="y",
-    x=["x1", "x2", "treat"],
-    absorb="firm_id year",
-    vce="cluster",
-    cluster="state",
-)
-```
-
-**Stata equivalent:**
-```stata
-reghdfe y x1 x2 treat, absorb(firm_id year) vce(cluster state)
-```
-
-> `absorb` accepts either a space-separated string or a list: `absorb=["firm_id", "year"]`.
-
-### Keep singleton observations in reghdfe
-
-```python
-result = reghdfe(df, y="y", x=["x1"], absorb="firm_id", keepsingletons=True)
-```
-
-**Stata equivalent:**
-```stata
-reghdfe y x1, absorb(firm_id) keepsingletons
-```
-
-### Two-way clustered standard errors in HDFE
-
-```python
-result = reghdfe(
-    df, y="y", x=["x1", "x2"],
-    absorb="firm_id year",
-    vce="cluster", cluster=["state", "year"],
-)
-```
-
-**Stata equivalent:**
-```stata
-reghdfe y x1 x2, absorb(firm_id year) vce(cluster state year)
-```
-
-> Two-way clustering is also available on `ivreghdfe` and `ppmlhdfe`.
-
-### Save fixed effects estimates
-
-```python
-result = reghdfe(df, y="y", x=["x1"], absorb="firm_id", savefe=True)
-fe_df = result.fixed_effects  # pd.DataFrame with columns: absorb_var, level, fe_estimate
-```
-
-**Stata equivalent:**
-```stata
-reghdfe y x1, absorb(firm_id) savefe
-```
-
-### Individual slope absorption (group-specific trends)
-
-```python
-from stataflow.compat.stata import reghdfe
-
-# Intercept + slope: var##c.time_trend
-result = reghdfe(
-    df, y="y", x=["x1"],
-    absorb="firm_id##c.time",
-    vce="cluster", cluster="firm_id",
-)
-```
-
-**Stata equivalent:**
-```stata
-reghdfe y x1, absorb(firm_id##c.time) vce(cluster firm_id)
-```
-
-> `var##c.slope` adds both a group-specific intercept and a group-specific slope. Use `var#c.slope` for slope-only (no intercept).
-
-### Advanced absorb API (tuples and lists)
-
-```python
-# List of tuples: (FE var, slope var(s), has_intercept)
-result = reghdfe(
-    df, y="y", x=["x1"],
-    absorb=[("firm_id", "time_trend")],
-    vce="cluster", cluster="firm_id",
-)
-
-# Multiple slopes, no intercept for this FE
-result = reghdfe(
-    df, y="y", x=["x1"],
-    absorb=[("firm_id", ["x2", "x3"], False)],
-    vce="cluster", cluster="firm_id",
-)
-```
-
-**Stata equivalent:**
-```stata
-reghdfe y x1, absorb(firm_id##c.time_trend) vce(cluster firm_id)
-reghdfe y x1, absorb(firm_id#c.x2 firm_id#c.x3) vce(cluster firm_id)
-```
-
-> The `absorb` argument accepts a space-separated string, a list of strings, or a list of tuples. Each tuple has the form `(fe_var, slope_var or list of slope_vars, has_intercept)`.
-
-### MAP iterative absorption (large-scale FE)
-
-```python
-# Automatically switches to MAP when FE levels > 5000
-result = reghdfe(df, y="y", x=["x1"], absorb="firm_id year", technique="auto")
-
-# Or force MAP explicitly
-result = reghdfe(df, y="y", x=["x1"], absorb="firm_id year", technique="map")
-```
-
-**Stata equivalent:**
-```stata
-reghdfe y x1, absorb(firm_id year) technique(map)
-```
-
-### Driscoll-Kraay panel HAC standard errors
-
-```python
-result = reghdfe(
-    df, y="y", x=["x1", "x2"],
-    absorb="firm_id",
-    vce="dkraay", timevar="year",
-)
-```
-
-**Stata equivalent:**
-```stata
-reghdfe y x1 x2, absorb(firm_id) vce(dkraay year)
-```
-
-> Driscoll-Kraay requires a `timevar` parameter to identify the time dimension. Bandwidth is auto-selected and truncated at T-1.
-
-### Predict stdp (standard error of prediction) for HDFE
-
-```python
-from stataflow import AbsorbingOLS
-
-model = AbsorbingOLS(data=df, y="y", x=["x1"], absorb="firm_id")
-result = model.fit(vce="robust")
-stdp = model.predict(type="stdp")  # standard error of the linear predictor
-```
-
-**Stata equivalent:**
-```stata
-reghdfe y x1, absorb(firm_id) robust
-predict stdp_var, stdp
-```
-
-### estat summarize for HDFE
-
-```python
+import numpy as np
+import pandas as pd
+from stataflow import areg, reghdfe, xtreg_fe
 from stataflow.postestimation import estat_summarize
 
-result = reghdfe(df, y="y", x=["x1", "x2"], absorb="firm_id")
-summary = estat_summarize(result, data=df, variables=["y", "x1", "x2"], dep_var="y")
-# Returns dict with per-variable N, mean, sd, min, max
+rng = np.random.default_rng(73)
+firm = np.repeat(np.arange(24), 10)
+year = np.tile(np.arange(10), 24)
+x = rng.normal(size=len(firm))
+y = x + 0.1 * firm + 0.3 * year + rng.normal(size=len(firm))
+df = pd.DataFrame({"firm": firm, "year": year, "x": x, "y": y})
+
+within = xtreg_fe(df, "y", ["x"], fe="firm", vce="robust")
+one = areg(df, "y", ["x"], absorb="firm", vce="cluster", cluster="firm")
+two = reghdfe(df, "y", ["x"], absorb="firm year", savefe=True,
+              vce="cluster", cluster="firm")
+for result in (within, one, two):
+    print(result.model.command, result.fit.df_a, result.fit.df_resid, result.fit.r2)
+np.testing.assert_allclose(two.predict("xb") + two.predict("d"), two.predict("xbd"))
+np.testing.assert_allclose(two.predict("xbd") + two.predict("residuals"), y)
+print(two.fixed_effects["firm"].head())
+print(two.predict("stdp")[:3])
+print(estat_summarize(two, data=df, variables=["y", "x"]))
 ```
 
-**Stata equivalent:**
 ```stata
-estat summarize
+xtset firm year
+xtreg y x, fe vce(robust)
+areg y x, absorb(firm) vce(cluster firm)
+reghdfe y x, absorb(firm year, savefe) vce(cluster firm)
 ```
 
----
+- `xtreg_fe(vce="robust")` clusters by panel. `areg` and `reghdfe` have
+  distinct degrees-of-freedom rules for absorbed effects nested in a
+  cluster. Compare slopes, sample masks and residual degrees of freedom
+  before interpreting differences in standard errors.
+- `reghdfe` removes singletons recursively by default. Use
+  `keepsingletons=True` only when the intended comparison retains them.
+  `savefe=True` returns a dictionary of pandas Series indexed by group
+  level. Save these separately from the JSON result. The normalization of
+  individual fixed effects can vary, so compare `predict("xbd")` on the same rows.
+- `technique="auto"` chooses a solver based on the design. For large
+  categorical models `technique="map"` uses alternating projections.
+  Saving separate effects requires `"lsdv"`, which can use much more memory.
+  `stdp` estimates the standard error of `xb`.
 
-## Instrumental Variables
+### Choose group trends, two-way clustering or panel HAC
 
-### 2SLS with robust standard errors
+These three calls illustrate distinct specifications. The first lets each
+firm have its own trend. The second allows dependence within firms and
+within years. The third uses Driscoll–Kraay standard errors.
 
 ```python
-from stataflow.compat.stata import ivregress_2sls
+import numpy as np
+import pandas as pd
+from stataflow import reghdfe
 
-result = ivregress_2sls(
-    df,
-    y="y",
-    x_exog=["x1"],
-    x_endog=["x2"],
-    instruments=["z1", "z2"],
-    vce="robust",
-)
+rng = np.random.default_rng(86)
+firm = np.repeat(np.arange(25), 16)
+year = np.tile(np.arange(16), 25)
+x = rng.normal(size=len(firm))
+df = pd.DataFrame({"firm": firm, "year": year, "x": x,
+                   "y": 0.5 * x + 0.02 * firm * year + rng.normal(size=len(x))})
+
+trend = reghdfe(df, "y", ["x"], absorb="firm##c.year", vce="cluster", cluster="firm")
+multi = reghdfe(df, "y", ["x"], absorb=["firm", "year"],
+                vce="cluster", cluster=["firm", "year"])
+dk = reghdfe(df, "y", ["x"], absorb="firm", vce="dkraay", timevar="year")
+for result in (trend, multi, dk):
+    print(result.model.vcetype, result.coefficients[0].std_err, result.diagnostics.warnings)
 ```
 
-**Stata equivalent:**
 ```stata
-ivregress 2sls y x1 (x2 = z1 z2), robust
+reghdfe y x, absorb(firm##c.year) vce(cluster firm)
+reghdfe y x, absorb(firm year) vce(cluster firm year)
 ```
 
-### 2SLS first-stage diagnostics
+In this two-way example Stata may warn that it adjusted a covariance
+matrix with a negative eigenvalue. Inspect the reported covariance and
+cluster counts when comparing the two fits.
+
+`absorb="firm##c.year"` includes firm intercepts and slopes. For slopes
+alone, use `"firm#c.year"` or `[("firm", "year", False)]`. The Driscoll–Kraay
+path requires `timevar` and cannot be combined with `cluster` or `savefe`.
+Check [reghdfe support](./command-support-matrix/reghdfe.md) before moving
+a community-command option between versions.
+
+## Factor variables
+
+### Compare a group slope with a group contrast
+
+A slope describes a change in `x` within one group. A factor margin
+compares two groups holding `x` fixed for each observation. The two
+quantities answer different questions.
 
 ```python
-result = ivregress_2sls(
-    df, y="y", x_exog=["x1"], x_endog=["x2"],
-    instruments=["z1", "z2"], vce="robust", first=True,
-)
+import numpy as np
+import pandas as pd
+from stataflow import regress
 
-for stage in result.iv.first_stage:
-    print(f"{stage['name']}: R2={stage['r2']:.4f}, "
-          f"partial R2={stage['partial_r2']:.4f}, "
-          f"Shea R2={stage['shea_r2']:.4f}, "
-          f"F={stage['f_stat']:.2f}")
+rng = np.random.default_rng(41)
+g = np.arange(300) % 3
+x = rng.uniform(1, 5, len(g))
+df = pd.DataFrame({"g": g, "x": x,
+                   "y": 4 + g + (2 + g) * x + rng.normal(size=len(g))})
+result = regress(df, "y", ["ib1.g##c.x"], vce="robust")
+b = {row.name: row.beta for row in result.coefficients if not row.is_omitted}
+print("Group 2 slope", b["x"] + b["2.g#c.x"])
+effects = result.margins()
+contrast = result.predict(newdata=df.assign(g=2)) - result.predict(newdata=df.assign(g=1))
+np.testing.assert_allclose(contrast.mean(), effects.params["2.g"])
+print("Group 2 versus 1", effects.params["2.g"], effects.bse["2.g"])
+print("Average slope", effects.params["x"])
+print("Slopes only", regress(df, "y", ["i.g#c.x"]).variance.row_names)
 ```
 
-**Stata equivalent:**
 ```stata
-ivregress 2sls y x1 (x2 = z1 z2), robust first
+regress y ib1.g##c.x, vce(robust)
+margins, dydx(g x)
+regress y i.g#c.x
 ```
 
-### 2SLS weak-instrument diagnostics
+`i.g#c.x` without a separate `x` allows a slope for every group and
+has a common intercept. Adding `x` makes its coefficient the reference
+slope. `i.g##c.x` also includes group indicators. To compare two factors,
+use `i.g##i.h` with numeric, nonnegative integer categories. With two
+continuous inputs write `c.x##c.z`. Use explicit prefixes when transferring
+Stata formulas because bare interaction inputs are continuous here.
+
+A fitted result reconstructs products and indicators from raw prediction
+columns. An unseen category raises `ValueError`. For margins use two-way
+interactions with both main effects. Check whether every required cell is
+observed before interpreting a discrete change.
+
+## Instrumental variables
+
+### Separate the structural test from first-stage and overidentification tests
+
+The example gives `x` an error component shared with the outcome.
+The controls enter `x_exog`. Put only excluded instruments in `instruments`.
+For each covariance choice, collect the tests by name.
 
 ```python
-result = ivregress_2sls(
-    df, y="y", x_exog=["x1"], x_endog=["x2"],
-    instruments=["z1", "z2"], vce="robust",
-)
+import numpy as np
+import pandas as pd
+from stataflow import ivregress_2sls
+from stataflow.results import ResultSchema
 
-result.display()
+rng = np.random.default_rng(61)
+w, z1, z2, u, e = rng.normal(size=(5, 600))
+x = 0.4 * w + z1 + 0.7 * z2 + u
+df = pd.DataFrame({"y": 2 * x - w + u + e, "x": x, "w": w,
+                   "z1": z1, "z2": z2, "firm": np.repeat(np.arange(60), 10)})
+for vce in ("ols", "robust", "cluster"):
+    result = ivregress_2sls(
+        df, y="y", x_exog=["w"], x_endog=["x"], instruments=["z1", "z2"],
+        first=True, vce=vce, cluster="firm" if vce == "cluster" else None,
+    )
+    print(vce, result.fit.model_test, result.fit.model_stat, result.fit.model_pvalue)
+    iv = ResultSchema.from_json(result.to_json()).iv
+    for stage in iv.first_stage:
+        print(stage["name"], stage["partial_r2"], stage["f_stat"],
+              stage["df"], stage["df_r"], stage["f_pvalue"])
+    print(iv.overidentification_label, iv.overidentification_stat,
+          iv.overidentification_pvalue, result.diagnostics.warnings)
 ```
 
-**Stata equivalent:**
 ```stata
-ivregress 2sls y x1 (x2 = z1 z2), robust
-estat firststage
-```
-
-### 2SLS overidentification test (Sargan)
-
-```python
-result = ivregress_2sls(
-    df, y="y", x_exog=["x1"], x_endog=["x2"],
-    instruments=["z1", "z2", "z3"], vce="robust",
-)
-print(f"Sargan statistic: {result.iv.overidentification_stat:.3f}")
-```
-
-**Stata equivalent:**
-```stata
-ivregress 2sls y x1 (x2 = z1 z2 z3), robust
+ivregress 2sls y w (x = z1 z2), first
 estat overid
+ivregress 2sls y w (x = z1 z2), vce(robust) first
+estat overid
+ivregress 2sls y w (x = z1 z2), vce(cluster firm) first
 ```
 
-> The Sargan statistic is available when the model is overidentified (more instruments than endogenous variables).
+- The structural equation uses z statistics and a Wald chi-square here.
+  The first-stage F tests the excluded instruments for one endogenous
+  variable. The in-memory shortcut `result.first_stage["x"]` corresponds
+  to a named entry in the serialized `result.iv.first_stage` list.
+- With conventional covariance, `estat overid` gives Sargan and Basmann
+  statistics. Read the latter from `iv.basmann_stat` and `iv.basmann_pvalue`.
+  With robust covariance the label is `Robust score`. With clustering the
+  Stata 17 command rejects `estat overid`, so these fields remain unset.
+  Exactly identified equations also lack an overidentification test.
+- A control repeated in the instrument list adds no identifying variation.
+  Reusing an endogenous variable as an instrument or requesting an
+  unidentified projection raises an error. `ivregress_2sls` has no
+  `predict` or `margins` interface.
 
-### IV with high-dimensional fixed effects
+### Absorb fixed effects and check identification
+
+Estimate 2SLS and two-step generalized method of moments (GMM) on the same
+panel. Use the reported weak-identification label and check diagnostics
+before interpreting any test.
 
 ```python
-from stataflow.compat.stata import ivreghdfe
+import numpy as np
+import pandas as pd
+from stataflow import ivreghdfe
 
-result = ivreghdfe(
-    df,
-    y="y",
-    x_exog=["x1"],
-    x_endog=["x2"],
-    instruments=["z1"],
-    absorb="firm_id year",
-    vce="cluster",
-    cluster="state",
-)
+rng = np.random.default_rng(26)
+firm = np.repeat(np.arange(50), 8)
+year = np.tile(np.arange(8), 50)
+w, z1, z2, u, e = rng.normal(size=(5, len(firm)))
+x = 0.8 * z1 - 0.6 * z2 + 0.4 * w + u
+y = 1.2 * x + 0.5 * w + u + e + 0.05 * firm - 0.2 * year
+df = pd.DataFrame({"firm": firm, "year": year, "y": y, "x": x,
+                   "w": w, "z1": z1, "z2": z2})
+for estimator in ("2sls", "gmm2s"):
+    result = ivreghdfe(
+        df, "y", x_exog=["w"], x_endog=["x"], instruments=["z1", "z2"],
+        absorb="firm year", vce="cluster", cluster="firm", first=True,
+        estimator=estimator,
+    )
+    iv = result.iv
+    print(estimator, result.fit.f_stat, result.first_stage["x"]["f_stat"])
+    print(iv.underidentification_stat, iv.underidentification_pvalue)
+    print(iv.weak_identification_label, iv.weak_identification_stat)
+    print(iv.overidentification_label, iv.overidentification_pvalue)
+    print(result.predict("stdp")[:2], result.diagnostics.warnings)
 ```
 
-**Stata equivalent:**
 ```stata
-ivreghdfe y x1 (x2 = z1), absorb(firm_id year) cluster(state)
+ivreghdfe y w (x = z1 z2), absorb(firm year) cluster(firm) first
+ivreghdfe y w (x = z1 z2), absorb(firm year) cluster(firm) first gmm2s
 ```
 
-> **Status:** Beta. Validated for common 2SLS + FE paths. GMM2S and LIML are also supported.
+| Test in `ivreghdfe` | Conventional | Robust or clustered |
+|---|---|---|
+| Underidentification | Anderson canonical correlation LM | Kleibergen–Paap rk LM |
+| Weak identification | Cragg–Donald Wald F | Kleibergen–Paap rk Wald F |
+| Overidentification | Sargan | Hansen J |
 
-### IV with GMM2S estimator
+With several endogenous regressors, individual first-stage F statistics
+and the joint weak-identification statistic can differ. Stock–Yogo cutoffs
+apply to the conventional Cragg–Donald test under independent, identically
+distributed errors. For limited-information maximum likelihood use
+`estimator="liml"`. The default Fuller adjustment is zero. To request one,
+pass `fuller=1`. Use `kclass` separately for a fixed k-class parameter.
+
+With two-way clustering, an indefinite moment covariance can suppress
+tests or prevent two-step GMM. If a cluster dimension has fewer than three
+groups, `ivreghdfe` warns and uses the dimension with more groups. Check
+`diagnostics.cluster_count`. If all absorbed effects have just one level,
+the wrapper retains an intercept under its compatibility convention and
+warns that the Stata results can differ. See the
+[absorbed IV matrix](./command-support-matrix/ivreghdfe.md).
+
+## Generalized linear models
+
+### Predict probabilities and counts
+
+Request the response scale explicitly. With `or_=True` logit reports odds
+ratios. With `irr=True` Poisson reports incidence-rate ratios. The underlying
+model still predicts probabilities or means.
 
 ```python
-result = ivreghdfe(
-    df,
-    y="y",
-    x_exog=["x1"],
-    x_endog=["x2"],
-    instruments=["z1", "z2"],
-    absorb="firm_id",
-    estimator="gmm2s",
-    vce="robust",
-)
-print(f"Hansen J statistic: {result.iv.overidentification_stat:.3f}")
-```
-
-**Stata equivalent:**
-```stata
-ivreghdfe y x1 (x2 = z1 z2), absorb(firm_id) gmm2s robust
-```
-
-> GMM2S reports the Hansen J statistic for overidentification testing through
-> `result.iv.overidentification_stat`.
-
-### IV with LIML estimator and Fuller adjustment
-
-```python
-# LIML with default Fuller (k=1)
-result = ivreghdfe(
-    df, y="y", x_exog=["x1"], x_endog=["x2"],
-    instruments=["z1", "z2"], absorb="firm_id",
-    estimator="liml", vce="robust",
-)
-
-# LIML with custom Fuller parameter
-result = ivreghdfe(
-    df, y="y", x_exog=["x1"], x_endog=["x2"],
-    instruments=["z1", "z2"], absorb="firm_id",
-    estimator="liml", fuller=4, vce="robust",
-)
-
-# LIML with custom k-class value
-result = ivreghdfe(
-    df, y="y", x_exog=["x1"], x_endog=["x2"],
-    instruments=["z1", "z2"], absorb="firm_id",
-    estimator="liml", kclass=0.8, vce="robust",
-)
-```
-
-**Stata equivalent:**
-```stata
-ivreghdfe y x1 (x2 = z1 z2), absorb(firm_id) liml robust
-ivreghdfe y x1 (x2 = z1 z2), absorb(firm_id) fuller(4) robust
-```
-
-### First-stage diagnostics
-
-```python
-result = ivreghdfe(
-    df, y="y", x_exog=["x1"], x_endog=["x2"],
-    instruments=["z1", "z2"], absorb="firm_id",
-    first=True, vce="robust",
-)
-
-for stage in result.iv.first_stage:
-    print(f"{stage['name']}: R2={stage['r2']:.4f}, "
-          f"Partial R2={stage['partial_r2']:.4f}, "
-          f"Shea R2={stage['shea_r2']:.4f}, "
-          f"F={stage['f_stat']:.2f}")
-```
-
-**Stata equivalent:**
-```stata
-ivreghdfe y x1 (x2 = z1 z2), absorb(firm_id) first robust
-```
-
-### Weak instrument diagnostics
-
-```python
-result = ivreghdfe(
-    df, y="y", x_exog=["x1"], x_endog=["x2"],
-    instruments=["z1", "z2"], absorb="firm_id",
-    vce="robust",
-)
-
-print(f"Kleibergen-Paap LM: {result.iv.underidentification_stat:.3f}")
-print(f"Kleibergen-Paap Wald F: {result.iv.weak_identification_stat:.3f}")
-```
-
-**Stata equivalent:**
-```stata
-ivreghdfe y x1 (x2 = z1 z2), absorb(firm_id) robust
-```
-
-> Weak instrument tests are always computed and attached to the result object.
-
-### Predict stdp for IV HDFE
-
-```python
-from stataflow import IVAbsorbingOLS
-
-model = IVAbsorbingOLS(
-    data=df, y="y", x_exog=["x1"], x_endog=["x2"],
-    instruments=["z1", "z2"], absorb="firm_id",
-)
-result = model.fit(vce="robust")
-stdp = model.predict(type="stdp")
-```
-
-**Stata equivalent:**
-```stata
-ivreghdfe y x1 (x2 = z1 z2), absorb(firm_id) robust
-predict stdp_var, stdp
-```
-
----
-
-## Generalized Linear Models
-
-### Logistic regression
-
-```python
-from stataflow.compat.stata import logit
-
-result = logit(df, y="y_binary", x=["x1", "x2"], vce="robust")
-```
-
-**Stata equivalent:**
-```stata
-logit y_binary x1 x2, robust
-```
-
-### Probit regression
-
-```python
-from stataflow.compat.stata import probit
-
-result = probit(df, y="y_binary", x=["x1", "x2"], vce="cluster", cluster="firm_id")
-```
-
-**Stata equivalent:**
-```stata
-probit y_binary x1 x2, cluster(firm_id)
-```
-
-### Poisson regression
-
-```python
-from stataflow.compat.stata import poisson
-
-result = poisson(df, y="count_y", x=["x1", "x2"], vce="robust")
-```
-
-**Stata equivalent:**
-```stata
-poisson count_y x1 x2, robust
-```
-
-> `offset` and `exposure` are supported for `ppmlhdfe` (see PPML section below). They are not yet available for the `poisson` wrapper.
-
-### Logit odds ratios and Poisson incidence-rate ratios
-
-```python
-# Logit with odds ratios
-result = logit(df, y="y_binary", x=["x1", "x2"], vce="robust", or_=True)
-
-# Poisson with incidence-rate ratios
-result = poisson(df, y="count_y", x=["x1", "x2"], vce="robust", irr=True)
-```
-
-**Stata equivalent:**
-```stata
-logit y_binary x1 x2, robust or
-poisson count_y x1 x2, robust irr
-```
-
-> Use `or_` for logit odds ratios and `irr` for Poisson incidence-rate ratios.
-> Probit coefficients remain on the latent-index scale. z-statistics and
-> p-values remain on the original coefficient scale.
-
-### PPML with high-dimensional fixed effects
-
-```python
-from stataflow.compat.stata import ppmlhdfe
-
-result = ppmlhdfe(
-    df,
-    y="count_y",
-    x=["x1", "x2"],
-    absorb="firm_id year",
-    vce="cluster",
-    cluster="state",
-)
-```
-
-**Stata equivalent:**
-```stata
-ppmlhdfe count_y x1 x2, absorb(firm_id year) vce(cluster state)
-```
-
-> **Status:** Beta. Convergence can be controlled with `maxiter` and `tolerance`. eform, separation, and residuals are also supported.
-
-### PPML with offset or exposure
-
-```python
-# Offset (already in log form)
-result = ppmlhdfe(
-    df, y="count_y", x=["x1", "x2"],
-    absorb="firm_id year",
-    offset="ln_population",
-)
-
-# Exposure (automatically logged)
-result = ppmlhdfe(
-    df, y="count_y", x=["x1", "x2"],
-    absorb="firm_id year",
-    exposure="population",
-)
-```
-
-**Stata equivalent:**
-```stata
-ppmlhdfe count_y x1 x2, absorb(firm_id year) offset(ln_population)
-ppmlhdfe count_y x1 x2, absorb(firm_id year) exposure(population)
-```
-
-### PPML eform — incidence-rate ratios
-
-```python
-result = ppmlhdfe(
-    df, y="count_y", x=["x1", "x2"],
-    absorb="firm_id",
-    eform=True,
-)
-# Coefficients and CIs are exponentiated
-```
-
-**Stata equivalent:**
-```stata
-ppmlhdfe count_y x1 x2, absorb(firm_id) eform
-```
-
-### PPML separation detection
-
-```python
-result = ppmlhdfe(
-    df, y="count_y", x=["x1", "x2"],
-    absorb="firm_id year",
-    separation="fe",
-)
-# Verbose output includes separated FE groups and dropped observations
-```
-
-**Stata equivalent:**
-```stata
-ppmlhdfe count_y x1 x2, absorb(firm_id year) separation(fe)
-```
-
-### PPML residual types
-
-```python
-from stataflow import PPMLHDFE
-
-model = PPMLHDFE(data=df, y="count_y", x=["x1"], absorb="firm_id")
-result = model.fit()
-
-pearson = model.predict(type="pearson")    # Pearson residuals
-deviance = model.predict(type="deviance")  # Deviance residuals
-working = model.predict(type="working")    # Working residuals
-```
-
-**Stata equivalent:**
-```stata
-ppmlhdfe count_y x1, absorb(firm_id)
-predict pearson_res, pearson
-predict deviance_res, deviance
-predict working_res, working
-```
-
-### PPML estat ic (AIC / BIC)
-
-```python
+import numpy as np
+import pandas as pd
+from stataflow import logit, poisson, probit
 from stataflow.postestimation import estat_ic
 
-result = ppmlhdfe(df, y="count_y", x=["x1", "x2"], absorb="firm_id")
-ic = estat_ic(result)
-print(f"N={ic['N']}, ll={ic['ll']:.2f}, k={ic['k']}, AIC={ic['aic']:.2f}, BIC={ic['bic']:.2f}")
+rng = np.random.default_rng(103)
+x = rng.normal(size=400)
+g = np.arange(400) % 2
+eta = -0.4 + 0.7 * x + 0.4 * g
+df = pd.DataFrame({"x": x, "g": g,
+                   "d": rng.binomial(1, 1 / (1 + np.exp(-eta))),
+                   "count": rng.poisson(np.exp(0.2 + 0.3 * x + 0.5 * g))})
+terms = ["i.g##c.x"]
+odds = logit(df, "d", terms, vce="robust", or_=True)
+latent = probit(df, "d", terms)
+rates = poisson(df, "count", terms, vce="robust", irr=True)
+new = pd.DataFrame({"g": [0, 1], "x": [0.5, 0.5]})
+for result, scale in [(odds, "pr"), (latent, "pr"), (rates, "mu")]:
+    print(result.model.command, result.fit.model_test, estat_ic(result))
+    print(result.predict(scale, newdata=new), result.margins().params)
 ```
 
-**Stata equivalent:**
 ```stata
+logit d i.g##c.x, vce(robust) or
+margins, dydx(g x)
+probit d i.g##c.x
+poisson count i.g##c.x, vce(robust) irr
 estat ic
 ```
 
-> `estat_ic` also works with `result` objects from `logit`, `probit`, and `poisson`.
+The conventional intercept models use likelihood-ratio chi-square tests.
+Robust and clustered fits use Wald tests when estimable. For ratios,
+confidence limits are exponentiated and standard errors use the delta method.
+Tests and stored covariance stay on the original coefficient scale in these
+models. The wrappers reject analytic weights. A binary model needs both
+outcomes and a finite maximum. If fitting fails, check for separation before
+changing the model.
 
----
+### Include exposure in a fixed-effects count model
 
-## Difference-in-Differences
-
-### BJS imputation estimator
+Poisson pseudo-maximum likelihood (PPML) accepts nonnegative outcomes,
+including zeros. Here firm 0 has no events, one row has zero probability
+weight and another lacks an exposure. Compare exposure in original units
+with an offset already on the log scale.
 
 ```python
-from stataflow.compat.stata import did_imputation
+import numpy as np
+import pandas as pd
+from stataflow import ppmlhdfe
 
-result = did_imputation(
-    df,
-    y="y",
-    id="unit_id",
-    time="year",
-    first_treat="first_treat_year",
-    cluster="state",
-    allhorizons=True,
-    autosample=True,
-)
+rng = np.random.default_rng(88)
+firm = np.repeat(np.arange(30), 8)
+year = np.tile(np.arange(8), 30)
+x = rng.normal(size=len(firm))
+days = rng.uniform(10, 30, len(firm))
+mu = days * np.exp(-1.5 + 0.2 * x + 0.01 * firm - 0.03 * year)
+df = pd.DataFrame({"firm": firm, "year": year, "x": x, "y": rng.poisson(mu),
+                   "days": days, "pw": rng.uniform(1, 2, len(firm))})
+df.loc[df["firm"] == 0, "y"] = 0
+df.loc[9, "pw"] = 0
+df.loc[20, "days"] = np.nan
+df["log_days"] = np.log(df["days"])
+
+options = dict(absorb="firm year", vce="cluster", cluster="firm",
+               pweight="pw", separation="fe")
+result = ppmlhdfe(df, "y", ["x"], exposure="days", **options)
+offset_fit = ppmlhdfe(df, "y", ["x"], offset="log_days", **options)
+assert result.sample.sample_mask == offset_fit.sample.sample_mask
+used = df.loc[result.sample.sample_mask].copy()
+assert len(used) == 230 and not used["firm"].eq(0).any()
+used["expected"] = result.predict("mu")
+np.testing.assert_allclose(used["expected"], offset_fit.predict("mu"))
+np.testing.assert_allclose(used["y"] - used["expected"], result.predict("residuals"))
+print(result.fit.converged, result.fit.iterations, result.fit.deviance, result.diagnostics.warnings)
+print(result.margins().params, result.predict("pearson")[:3])
 ```
 
-**Stata equivalent:**
 ```stata
-did_imputation y unit_id year first_treat_year, cluster(state) allhorizons autosample
+ppmlhdfe y x [pw=pw], absorb(firm year) vce(cluster firm) exposure(days) separation(fe)
+ppmlhdfe y x [pw=pw], absorb(firm year) vce(cluster firm) offset(log_days) separation(fe)
 ```
 
-> `allhorizons=True` now includes both post-treatment and pre-treatment horizons (e.g. `tau1980`, `tau1981`, ...), matching Stata's output.
+Choose one of `exposure` and `offset`. Exposure must be positive on
+eligible rows. These options are unavailable on the plain `poisson` wrapper.
+`ppmlhdfe` defaults to robust inference and accepts probability weights.
+The wrapper maps `vce="ols"` to robust inference. The native
+`PPMLHDFE.fit(vce="ols")` instead requests inverse Fisher information.
 
-> **Status:** Beta. Controls, pretrends, and heterogeneous effects are supported.
+Default `separation="fe"` repeatedly drops singleton groups and groups
+with all-zero outcomes. It does not cover every form of separation by
+regressors. If the solver fails, inspect the outcome within each group and
+candidate indicator before increasing `maxiter` or changing `tolerance`.
 
-### Sun-Abraham event study (auto-generated dummies)
+- `mu` includes fixed effects and the offset. `xb` excludes absorbed effects.
+  `pearson` and `working` are residuals. `deviance` gives each observation's
+  nonnegative contribution before probability weighting.
+- `margins()` averages response-scale effects with the fitted effects and
+  offsets held fixed. `margins("atmeans")` is unsupported with varying fixed
+  effects and no offset or exposure. Use in-sample predictions only.
+- With `eform=True` the reported PPML covariance is on the ratio scale.
+  Tests use the original coefficients. See [PPML details](./command-support-matrix/ppmlhdfe.md).
+
+## Difference-in-differences
+
+### Keep real zero values distinct from never-treated codes
+
+Here unit 0 is a real unit and period 0 is a real adoption date. The
+original `adopt` column uses missing values exclusively for known
+never-treated units. Verify that assumption against the source data.
+Resolve unknown treatment histories before building any control indicator.
+
+| Command | First treatment | Never treated |
+|---|---|---|
+| `did_imputation` | Finite date, including zero or negative periods | Missing |
+| `csdid` | Positive date on the same grid as `time` | Zero |
+| `eventstudyinteract` | Cohort date and relative-time indicators | Pass the name of a binary indicator to `control_cohort`. Use 1 for controls. |
+
+The shifted calendar adds four to every period and every treated date,
+preserving event time. It leaves unit IDs intact. Never-treated units get
+zero in the shifted cohort field only. The same DataFrame now supports all
+three calls.
 
 ```python
-from stataflow.compat.stata import eventstudyinteract
+import numpy as np
+import pandas as pd
+from stataflow import csdid, did_imputation, eventstudyinteract
 
-result = eventstudyinteract(
-    df,
-    y="y",
-    cohort="treat_group",
-    control_cohort="control_group",
-    time="year",
-    first_treat="first_treat",
-    horizons=[-3, -2, -1, 0, 1, 2, 3],
-    omit=-1,
-    absorb=["unit_id", "year"],
-    vce="cluster",
-    cluster="state",
+rng = np.random.default_rng(2026)
+unit = np.repeat(np.arange(120), 7)
+period = np.tile(np.arange(-3, 4), 120)
+adopt = np.select([unit < 40, unit < 80], [0.0, 2.0], default=np.nan)
+treated = period >= adopt
+df = pd.DataFrame({
+    "id": unit, "t": period, "adopt": adopt,
+    "never": np.isnan(adopt).astype(int),
+    "y": unit / 20 + 0.4 * period + 2 * treated + rng.normal(size=len(unit)),
+})
+df["time_pos"] = df["t"] + 4
+df["cohort_pos"] = (df["adopt"] + 4).fillna(0).astype(int)
+
+assert df.loc[df["id"].eq(0), "cohort_pos"].eq(4).all()
+assert not df.duplicated(["id", "t"]).any()
+assert df.groupby("id")["cohort_pos"].nunique().eq(1).all()
+
+imp = did_imputation(df, "y", id="id", time="t", first_treat="adopt",
+                     allhorizons=True, pretrends=2, cluster="id")
+print({row.name: row.beta for row in imp.coefficients})
+print(imp.did.pretrend_stat, imp.did.pretrend_pvalue)
+
+cs = csdid(df, "y", id="id", time="time_pos", first_treat="cohort_pos",
+           method="reg", notyet=True)
+print(cs.result.did.control_group, cs.result.diagnostics.warnings)
+print(cs.estat("simple").coefficients[0].beta)
+pre = cs.estat("pretrend")
+print(pre.fit.model_test, pre.did.pretrend_df, pre.did.pretrend_pvalue)
+
+event = eventstudyinteract(
+    df, "y", cohort="cohort_pos", control_cohort="never",
+    time="time_pos", first_treat="cohort_pos", horizons=[-2, -1, 0, 1, 2],
+    omit=-1, absorb=["id", "time_pos"], cluster="id",
 )
-```
-
-**Stata equivalent:**
-```stata
-eventstudyinteract y cohort control_cohort, cohort(first_treat) control_cohort(never_treat) absorb(unit_id year) cluster(state)
-```
-
-### Sun-Abraham event study (pre-generated dummies)
-
-```python
-df["Dm3"] = (df["rel_time"] == -3).astype(float)
-df["Dm2"] = (df["rel_time"] == -2).astype(float)
-df["D0"]  = (df["rel_time"] == 0).astype(float)
-df["Dp1"] = (df["rel_time"] == 1).astype(float)
-# ... etc
-
-result = eventstudyinteract(
-    df,
-    y="y",
-    cohort="treat_group",
-    control_cohort="control_group",
-    event_dummies=["Dm3", "Dm2", "D0", "Dp1"],
-    absorb=["unit_id", "year"],
-    vce="cluster",
-    cluster="state",
+raw_event = eventstudyinteract(
+    df, "y", cohort="adopt", control_cohort="never",
+    time="t", first_treat="adopt", horizons=[-2, -1, 0, 1, 2],
+    omit=-1, absorb=["id", "t"], cluster="id",
 )
+np.testing.assert_allclose([r.beta for r in event.coefficients],
+                           [r.beta for r in raw_event.coefficients])
+print({row.name: row.beta for row in event.coefficients})
 ```
 
-### Callaway-Sant'Anna DID
-
-```python
-from stataflow.compat.stata import csdid
-
-result = csdid(
-    df,
-    y="y",
-    id="unit_id",
-    time="year",
-    first_treat="first_treat_year",
-    method="reg",
-    cluster="state",
-)
-```
-
-**Stata equivalent:**
 ```stata
-csdid y, ivar(unit_id) time(year) gvar(first_treat_year) method(drimp)
-csdid_estat event
-```
-
-> **Status:** Beta. `method="reg"`, `"drimp"`, and `"dripw"` are supported.
-
-### CSDID with not-yet-treated control group
-
-```python
-result = csdid(
-    df, y="y", id="unit_id", time="year",
-    first_treat="first_treat_year",
-    method="reg",
-    notyet=True,
-    cluster="state",
-)
-```
-
-**Stata equivalent:**
-```stata
-csdid y, ivar(unit_id) time(year) gvar(first_treat_year) method(reg) notyet cluster(state)
-```
-
-> `notyet=True` uses units that have not yet been treated at time `t` as the control group. Supported for `method="reg"`.
-
-### CSDID with doubly-robust method
-
-```python
-# Doubly-robust (requires never-treated units)
-result = csdid(
-    df, y="y", id="unit_id", time="year",
-    first_treat="first_treat_year",
-    method="drimp",
-    cluster="state",
-)
-```
-
-**Stata equivalent:**
-```stata
-csdid y, ivar(unit_id) time(year) gvar(first_treat_year) method(drimp)
-```
-
-### CSDID aggregation types
-
-```python
-# The estat() method returns different aggregation views
-result = csdid(df, y="y", id="unit_id", time="year",
-               first_treat="first_treat_year", method="reg")
-
-event_agg = result.estat(aggtype="event")     # Event-study view
-group_agg = result.estat(aggtype="group")     # By treatment cohort
-simple_agg = result.estat(aggtype="simple")   # Single ATT
-calendar_agg = result.estat(aggtype="calendar")  # By calendar time
-pretrend_agg = result.estat(aggtype="pretrend")  # Joint F-test of pre-trends
-```
-
-**Stata equivalent:**
-```stata
-csdid_estat event
+did_imputation y id t adopt, allhorizons pretrends(2) cluster(id)
+csdid y, ivar(id) time(time_pos) gvar(cohort_pos) method(reg) notyet
 csdid_estat simple
-csdid_estat group
-csdid_estat calendar
 csdid_estat pretrend
+generate rel = time_pos - cohort_pos if never == 0
+generate Dm2 = rel <= -2
+generate D0  = rel == 0
+generate Dp1 = rel == 1
+generate Dp2 = rel >= 2 & rel < .
+eventstudyinteract y Dm2 D0 Dp1 Dp2, cohort(cohort_pos) control_cohort(never) absorb(id time_pos) vce(cluster id)
 ```
 
-### DID imputation with controls and pretrends
+### Interpret the three results
+
+**Imputation.** `allhorizons=True` reports nonnegative event horizons
+(`tau0`, `tau1`, …). `pretrends=2` adds `pre1` and `pre2` plus a joint F
+test. The default `minn=30` screens effects by effective treated sample
+size. `minn=0` explicitly disables suppression. Use `autosample=True` to
+drop non-imputable observations when that is the target specification.
+Global `controls` can add coefficient rows, so select effects by name.
+
+**Callaway–Sant’Anna.** Clustering defaults to the unit. Omit an explicit
+`cluster(id)` when `ivar(id)` identifies the same column, since the tested
+Stata command rejects this combination. `cs.result` gives the event aggregation. Use
+`cs.estat("group")` or `cs.estat("calendar")` for alternative summaries.
+The pretrend statistic is a Wald chi-square. `notyet=True` allows
+later-treated cohorts as controls. With no never-treated units the estimator
+uses later cohorts automatically. Each comparison requires a unit at both
+its baseline and target periods. `method="dripw"` and `method="drimp"`
+require `xvars`. Mixed exact-zero and nonzero cohort-period effects trigger
+a warning because the reference aggregation excludes exact-zero cells.
+Review the [CSDID aggregation rules](./command-support-matrix/csdid.md)
+before interpreting the overall estimate.
+
+**Sun–Abraham.** The wrapper generates indicators, omits period −1 and
+pools earlier or later observations into the two endpoints. In this example
+`Dp2` includes every event time from 2 onward. To define your own endpoint
+rules, pass precomputed columns via `event_dummies` and omit the automatic
+arguments `time`, `first_treat`, `horizons` and `omit`. Set all indicators to
+zero for control observations. In Stata the `rel < .` condition prevents
+missing control dates from entering `Dp2`.
+
+### Keep imputed effects and weights in memory
+
+Use the native estimator to inspect saved series. `saveestimates` names the
+requested estimate. Access the rows on the fitted model and write them to
+disk separately if required.
 
 ```python
-result = did_imputation(
-    df, y="y", id="unit_id", time="year",
-    first_treat="first_treat_year",
-    controls=["x1", "x2"],
-    unitcontrols=["unit_char"],   # Time-invariant unit characteristics
-    timecontrols=["gdp_growth"],  # Common time-varying controls
-    pretrends=3,                  # Test pre-treatment trend significance
-    cluster="state",
-)
-result.display()
-print(result.did.pretrend_pvalue)
+import numpy as np
+import pandas as pd
+from stataflow import DIDImputation
+
+rng = np.random.default_rng(65)
+unit = np.repeat(np.arange(80), 5)
+year = np.tile(np.arange(1, 6), 80)
+cohort = np.where(unit < 40, 4.0, np.nan)
+df = pd.DataFrame({"id": unit, "year": year, "adopt": cohort,
+                   "y": year + 2 * (year >= cohort) + rng.normal(size=len(year))})
+df["size"] = np.where(year >= cohort, 1.0 + unit % 3, 0.0)
+model = DIDImputation(df, "y", "id", "year", "adopt")
+pooled = model.fit(wtr="size")
+result = model.fit(wtr="size", allhorizons=True, saveestimates="effects", saveweights=True)
+assert pooled.variance.row_names == ["tau"]
+assert result.variance.row_names == ["tau0", "tau1"]
+np.testing.assert_allclose(pooled.coefficients[0].beta, np.mean([r.beta for r in result.coefficients]))
+print(result.did.event_window)
+print(model.saveestimates_.dropna().head())
+print(model.saveweights_.columns.tolist())
 ```
 
-**Stata equivalent:**
-```stata
-did_imputation y unit_id year first_treat_year, controls(x1 x2) unitcontrols(unit_char) timecontrols(gdp_growth) pretrends(3) cluster(state)
-```
+Here the total treatment weight is identical in both periods. The pooled effect
+therefore equals the mean of the two period estimates. With unequal totals,
+weight each period by its share of the total. In a pooled analysis, setting
+`size` to zero on untreated rows avoids supplying nonzero starting weights
+for the reference variance calculation. A refit replaces the model's saved
+effects and weights. Copy any series you need before fitting another model.
 
-### DID imputation — save estimates and weights
+The imputation command rejects `window`. The native estimator has a
+Python-specific window option. See [imputation details](./command-support-matrix/did-imputation.md)
+for treatment weights, heterogeneous effects and sample restrictions.
+
+## Regression discontinuity
+
+### Check the bandwidth, effective observations and first stage
+
+The running variable is `score` and the cutoff is zero. Treatment
+probability jumps at the cutoff. The first call estimates the jump in the
+outcome. The fuzzy design scales that jump by the jump in treatment.
 
 ```python
-result = did_imputation(
-    df, y="y", id="unit_id", time="year",
-    first_treat="first_treat_year",
-    saveestimates="estimates_file",  # Saves to named file
-    saveweights=True,                # Attach weights to result
-)
-```
-
-**Stata equivalent:**
-```stata
-did_imputation y unit_id year first_treat_year, saveestimates(estimates_file) saveweights
-```
-
-### DID imputation — heterogeneous effects
-
-```python
-result = did_imputation(
-    df, y="y", id="unit_id", time="year",
-    first_treat="first_treat_year",
-    hetby="industry",   # Heterogeneous effects by group
-    cluster="state",
-)
-```
-
-**Stata equivalent:**
-```stata
-did_imputation y unit_id year first_treat_year, hetby(industry) cluster(state)
-```
-
----
-
-## Regression Discontinuity
-
-### Sharp RD with explicit bandwidth
-
-```python
-from stataflow.compat.stata import rdrobust
-
-result = rdrobust(df, y="vote", x="margin", c=0.0, h=15.0)
-```
-
-**Stata equivalent:**
-```stata
-rdrobust vote margin, c(0) h(15)
-```
-
-### Automatic bandwidth selection
-
-```python
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="mserd")
-```
-
-**Stata equivalent:**
-```stata
-rdrobust vote margin, c(0) bwselect(mserd)
-```
-
-### RD with covariates
-
-```python
-result = rdrobust(
-    df, y="vote", x="margin", c=0.0,
-    bwselect="mserd", covs="z",
-)
-```
-
-**Stata equivalent:**
-```stata
-rdrobust vote margin, c(0) covs(z)
-```
-
-> **Status:** Beta. Sharp and fuzzy RD with 10 bandwidth selectors, covariates, and cluster VCE are supported.
-
-### RD with MSE-optimal bandwidth families
-
-```python
-# Default MSE-optimal, one bandwidth each side
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="mserd")
-
-# Two distinct bandwidths (one per side)
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="msetwo")
-
-# Sum of bandwidths (same bandwidth both sides)
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="msesum")
-
-# Combined selectors
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="msecomb1")
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="msecomb2")
-
-# Coverage-error-optimal selectors
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="cerrd")
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="certwo")
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="cersum")
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="cercomb1")
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="cercomb2")
-```
-
-**Stata equivalent:**
-```stata
-rdrobust vote margin, c(0) bwselect(mserd)
-```
-
-> All 9 MSE-optimal and CER-optimal bandwidth selectors from `rdrobust` are supported.
-
-### Fuzzy RD
-
-```python
-result = rdrobust(
-    df, y="vote", x="margin", c=0.0,
-    fuzzy="treatment",  # Treatment take-up variable for fuzzy design
-    bwselect="mserd",
-)
-# Result coefficients report the Wald ratio estimate
-```
-
-**Stata equivalent:**
-```stata
-rdrobust vote margin, c(0) fuzzy(treatment) bwselect(mserd)
-```
-
-### RD with cluster-robust VCE
-
-```python
-# Cluster-robust VCE
-result = rdrobust(
-    df, y="vote", x="margin", c=0.0,
-    vce="cluster", cluster="state",
-    bwselect="mserd",
-)
-
-# Nearest-neighbor cluster VCE
-result = rdrobust(
-    df, y="vote", x="margin", c=0.0,
-    vce="nncluster", cluster="state",
-    bwselect="mserd",
-)
-```
-
-**Stata equivalent:**
-```stata
-rdrobust vote margin, c(0) vce(cluster state) bwselect(mserd)
-rdrobust vote margin, c(0) vce(nncluster state) bwselect(mserd)
-```
-
-### RD with mass points and frequency weights
-
-```python
-result = rdrobust(
-    df, y="vote", x="margin", c=0.0,
-    masspoints="adjust",  # "adjust" (default) or "check"
-    bwcheck=10,           # Number of masspoints checks
-    weights="pop_weight",  # Frequency weights
-    bwselect="mserd",
-)
-```
-
-**Stata equivalent:**
-```stata
-rdrobust vote margin, c(0) masspoints(adjust) bwselect(mserd) [fw=pop_weight]
-```
-
-### rdplot — RD visualization
-
-```python
+import numpy as np
+import pandas as pd
+from stataflow import rdrobust
 from stataflow.compat.stata import rdplot
 
-plot_result = rdplot(
-    df, y="vote", x="margin", c=0.0,
-    nbins=20,                    # Number of bins or IMSE-optimal
-    binselect="esmv",            # Evenly-spaced mimicking variance
-    p=4,                         # Polynomial order for fit overlay
-)
-# plot_result["bins"]  -> DataFrame of bin statistics
-# plot_result["fit"]   -> DataFrame of polynomial fit coordinates
-# plot_result["info"]  -> metadata dict
+rng = np.random.default_rng(176)
+score = rng.uniform(-2, 2, 800)
+takeup = rng.binomial(1, np.where(score >= 0, 0.8, 0.2))
+z = rng.normal(size=len(score))
+y = 1.5 * takeup + score + 0.2 * z + rng.normal(size=len(score))
+df = pd.DataFrame({"score": score, "takeup": takeup, "z": z, "y": y})
+
+jump = rdrobust(df, y="y", x="score", c=0, bwselect="mserd", covs=["z"])
+fuzzy = rdrobust(df, y="y", x="score", c=0, fuzzy="takeup", h=0.8, b=1.2)
+for result in (jump, fuzzy):
+    conventional, corrected, robust = result.coefficients
+    print(robust.name, robust.beta, robust.std_err, robust.ci_low, robust.ci_high)
+    print(result.rd.h_left, result.rd.h_right, result.rd.n_eff_left, result.rd.n_eff_right)
+print(fuzzy.rd.first_stage, fuzzy.rd.first_stage_robust_se)
+
+plot = rdplot(df, "y", "score", c=0, nbins=12, p=1)
+print(plot["bins"].head(), plot["fit"].head(), plot["info"])
 ```
 
-**Stata equivalent:**
 ```stata
-rdplot vote margin, c(0) nbins(20) binselect(esmv)
+rdrobust y score, c(0) bwselect(mserd) covs(z)
+rdrobust y score, c(0) fuzzy(takeup) h(0.8) b(1.2)
+rdplot y score, c(0) nbins(12 12) p(1)
 ```
 
----
+- `sample.sample_mask` identifies rows retained before applying bandwidths.
+  `rd.n_eff_left` and `rd.n_eff_right` count effective observations in
+  the main windows. The robust row combines the bias-corrected estimate
+  with its robust standard error.
+- Manual `h` overrides automatic bandwidth selection. The bias bandwidth
+  `b` defaults to the manual `h`. For fuzzy RD, supply `h` or use
+  `sharpbw=True` for sharp bandwidth selection. A constant treatment on
+  one side can trigger the sharp rule automatically. Check for a weak
+  treatment jump before reporting a ratio.
+- `weights="w"` supplies observation weights that multiply the kernel.
+  Missing or nonpositive weights exclude rows. Use `vce="cluster"` or
+  `vce="nncluster"` with a cluster variable for clustered inference.
+  `rdplot` returns binned observations and fitted coordinates for plotting.
+  See the [RD matrix](./command-support-matrix/rdrobust.md) for selector
+  families and repeated running values.
 
-## Factor Variables
+## Working with results
 
-All recipes below use `regress`, but factor syntax works across every command that accepts an `x` argument.
+### Export a coefficient table and preserve the covariance
 
-### Create dummy variables from a categorical
+Save the coefficient rows and covariance together when future comparisons
+need cross-covariances. This example reconstructs the standard error of a
+slope difference and checks the JSON round trip without writing a file.
 
 ```python
-result = regress(df, y="y", x=["x1", "i.group"])
-```
-
-**Stata equivalent:**
-```stata
-reg y x1 i.group
-```
-
-### Change the base category
-
-```python
-result = regress(df, y="y", x=["x1", "ib2.group"])
-```
-
-**Stata equivalent:**
-```stata
-reg y x1 ib2.group
-```
-
-### Omit a specific category
-
-```python
-result = regress(df, y="y", x=["x1", "o3.group"])
-```
-
-**Stata equivalent:**
-```stata
-reg y x1 o3.group
-```
-
-### Continuous × continuous interaction
-
-```python
-# Interaction only
-result = regress(df, y="y", x=["x1", "x2", "c.x1#c.x2"])
-
-# Main effects + interaction
-result = regress(df, y="y", x=["c.x1##c.x2"])
-```
-
-**Stata equivalent:**
-```stata
-reg y x1 x2 c.x1#c.x2
-reg y c.x1##c.x2
-```
-
-### Categorical × categorical interaction
-
-```python
-result = regress(df, y="y", x=["i.group1##i.group2"])
-```
-
-**Stata equivalent:**
-```stata
-reg y i.group1##i.group2
-```
-
-### Categorical × continuous interaction
-
-```python
-result = regress(df, y="y", x=["i.group##c.x1"])
-```
-
-**Stata equivalent:**
-```stata
-reg y i.group##c.x1
-```
-
-### Naked variables inside `#` / `##` are treated as continuous
-
-```python
-# Equivalent
-result = regress(df, y="y", x=["c.x1##c.x2"])
-result = regress(df, y="y", x=["x1##x2"])
-```
-
-> **Not supported** (raises `ValueError`): `ib.group` without a base level, `L.x` / `F.x` time-series operators. Three-way and higher-order interactions (e.g., `i.g1#i.g2#c.x3`) are supported.
-
----
-
-## Working with Results
-
-### Print a formatted regression table
-
-```python
-result = regress(df, y="y", x=["x1", "x2"], vce="robust")
-
-# Complete command-aware table with 95% confidence intervals
-result.display()
-
-# Compact output or no confidence intervals
-result.display(detail="compact")
-result.display(show_ci=False)
-
-# Text and HTML return values
-text = result.summary(width=100)
-html = result.to_html()
-```
-
-For programmatic access:
-
-```python
-for c in result.coefficients:
-    print(f"{c.name:<15} {c.beta:>10.6f} {c.std_err:>10.6f} "
-          f"{c.t_stat:>8.2f} {c.p_value:>8.3f}")
-```
-
-### Extract coefficients to a pandas DataFrame
-
-```python
+import numpy as np
 import pandas as pd
+from stataflow import regress
+from stataflow.postestimation import estat_vce
+from stataflow.results import ResultSchema
 
-coef_df = pd.DataFrame([
-    {
-        "var": c.name,
-        "beta": c.beta,
-        "se": c.std_err,
-        "t": c.t_stat,
-        "p": c.p_value,
-        "ci_low": c.ci_low,
-        "ci_high": c.ci_high,
-    }
-    for c in result.coefficients
-])
+rng = np.random.default_rng(125)
+x, z, e = rng.normal(size=(3, 200))
+df = pd.DataFrame({"y": 1 + 2 * x + z + e, "x": x, "z": z})
+result = regress(df, "y", ["x", "z"], vce="robust", level=90)
+result.display(detail="compact")
+text = result.summary(width=100, show_ci=False)
+html = result.to_html()
+payload = result.to_json()
+saved = ResultSchema.from_json(payload)
+assert saved.summary() == result.summary()
+
+rows = pd.DataFrame(saved.to_dict()["coefficients"]).set_index("name")
+names = saved.variance.row_names
+v = pd.DataFrame(estat_vce(saved), index=names, columns=names)
+delta = rows.loc["x", "beta"] - rows.loc["z", "beta"]
+se = np.sqrt(v.loc["x", "x"] + v.loc["z", "z"] - 2 * v.loc["x", "z"])
+print(delta, se)
+print(rows.to_csv())
 ```
 
-### Access fit statistics
+To create files, call `rows.to_csv("coefficients.csv")` and
+`Path("fit.json").write_text(payload, encoding="utf-8")` after importing
+`Path` from `pathlib`. Keep the package version, command and input data
+with the archive. The saved values support display and arithmetic.
+Prediction and margins require a supported in-memory fit.
 
-```python
-print(f"R-squared:          {result.fit.r2:.4f}")
-print(f"Adjusted R-squared: {result.fit.r2_adj:.4f}")
-print(f"F statistic:        {result.fit.f_stat:.2f}")
-print(f"F p-value:          {result.fit.f_pvalue:.4f}")
-print(f"Model df:           {result.fit.df_model:.0f}")
-print(f"Residual df:        {result.fit.df_resid:.0f}")
-print(f"Observations:       {result.sample.nobs}")
-print(f"RMSE:               {result.fit.rmse:.4f}")
-if result.fit.df_a:
-    print(f"Absorbed df:        {result.fit.df_a:.0f}")
-```
+### Troubleshoot missing output
 
-### Save results to CSV or Stata format
-
-```python
-# CSV
-coef_df.to_csv("regression_results.csv", index=False)
-
-# Stata .dta
-coef_df.to_stata("regression_results.dta", write_index=False)
-```
-
-### Access RD design information
-
-```python
-result = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="mserd")
-
-print(f"Bandwidth h = {result.rd.h_left:.3f}")
-print(f"Bias bandwidth b = {result.rd.b_left:.3f}")
-print(f"Effective sample left = {result.rd.n_eff_left}")
-print(f"Effective sample right = {result.rd.n_eff_right}")
-```
-
-### Access event-study horizons
-
-```python
-result = did_imputation(...)
-print(result.did.event_window)
-```
-
-### Access fixed effects estimates
-
-```python
-result = reghdfe(df, y="y", x=["x1"], absorb="firm_id year", savefe=True)
-fe_df = result.fixed_effects  # pd.DataFrame
-for absorb_var in fe_df["absorb_var"].unique():
-    subset = fe_df[fe_df["absorb_var"] == absorb_var]
-    print(f"{absorb_var}: {len(subset)} levels")
-```
-
-### Access first-stage statistics (IV HDFE)
-
-```python
-result = ivreghdfe(..., first=True)
-for stage in result.iv.first_stage:
-    print(
-        f"{stage['name']}: R2={stage['r2']:.4f}, "
-        f"Partial R2={stage['partial_r2']:.4f}"
-    )
-```
-
-### Access weak instrument diagnostics
-
-```python
-result = ivreghdfe(..., vce="robust")
-print(f"KP LM stat: {result.iv.underidentification_stat:.3f}")
-print(f"KP Wald F:  {result.iv.weak_identification_stat:.3f}")
-```
-
-### Access Hansen J overidentification test (GMM2S)
-
-```python
-result = ivreghdfe(..., estimator="gmm2s")
-print(f"Hansen J: {result.iv.overidentification_stat:.3f}")
-```
-
-### Use estat_summarize and estat_ic
-
-```python
-from stataflow.postestimation import estat_summarize, estat_ic
-
-result = reghdfe(df, y="y", x=["x1", "x2"], absorb="firm_id")
-
-# estat summarize
-summary = estat_summarize(result, data=df, variables=["y", "x1", "x2"], dep_var="y")
-
-# estat ic (for ML models: logit, probit, poisson, ppmlhdfe)
-result = ppmlhdfe(df, y="count_y", x=["x1", "x2"], absorb="firm_id")
-ic = estat_ic(result)
-print(f"AIC={ic['aic']:.2f}, BIC={ic['bic']:.2f}")
-```
-
-### Access PPMLHDFE-specific fit statistics
-
-```python
-result = ppmlhdfe(df, y="count_y", x=["x1"], absorb="firm_id")
-print(f"Deviance:    {result.fit.deviance:.2f}")
-print(f"Pseudo R2:   {result.fit.pseudo_r2:.4f}")
-print(f"Log-likelihood: {result.fit.ll:.2f}")
-```
-
----
-
-## Common Gotchas
-
-### `x` must always be a list
-
-```python
-# Wrong
-result = regress(df, y="y", x="x1")
-
-# Correct
-result = regress(df, y="y", x=["x1"])
-```
-
-### Unsupported parameters are hard-rejected
-
-StataFlow raises `ValueError` or `NotImplementedError` for any parameter that is not explicitly supported. It never silently ignores options. Check `command-support-matrix/` for the exact supported subset of each command.
-
-### Clustering
-
-Two-way clustering (Cameron-Gelbach-Miller 2011) is supported on `regress`, `reghdfe`, `ivreghdfe`, and `ppmlhdfe` via `cluster=["var1", "var2"]`. All commands support single-cluster robust inference. Three-way and higher clustering is not yet available.
-
-Driscoll-Kraay panel HAC standard errors are available on `reghdfe` via `vce="dkraay"` with a required `timevar` parameter.
-
-### Post-estimation
-
-Most `compat.stata` estimation wrappers return a `ResultSchema` with
-coefficients, standard errors, and fit statistics. `csdid()` returns a fitted
-`CSDID` model; use its `.result` or display methods for the default event
-aggregation. For `predict` and `margins`, use the core estimator layer
-(`stataflow` namespace) directly.
-
-Post-estimation utilities `estat_summarize` and `estat_ic` are available in `stataflow.postestimation` and accept `ResultSchema` from either layer.
-
-### Driscoll-Kraay VCE requires a time variable
-
-```python
-# Wrong — missing timevar
-result = reghdfe(df, y="y", x=["x1"], absorb="firm_id", vce="dkraay")
-
-# Correct
-result = reghdfe(df, y="y", x=["x1"], absorb="firm_id", vce="dkraay", timevar="year")
-```
-
----
-
-*Last updated: July 2026. For per-command support matrices, see
-[`command-support-matrix/`](./command-support-matrix/README.md).*
+| Symptom | What to check |
+|---|---|
+| F or R² is missing | Read `result.fit.model_test`, the reported rank `result.fit.rank` and `result.diagnostics.warnings`. Some commands report a chi-square or suppress R². |
+| Fewer predictions than input rows | Use `df.loc[result.sample.sample_mask]` in the original order. Inspect missing variables, weights, singletons and separation. |
+| Missing or zero coefficient inference | Check `is_base` and `is_omitted` as well as the covariance and cluster count. Do not interpret an omitted row as an estimated zero. |
+| Unsupported option or prediction type | Check the [command matrix](./command-support-matrix/README.md) and [prediction table](./USER_GUIDE.md#which-predictions-are-available) before changing the specification. |

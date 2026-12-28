@@ -49,6 +49,14 @@ case, then note in your PR that a maintainer with local Stata must execute the
 comparison. A command is complete only when both the synthetic and real-data
 evidence lines pass.
 
+Use `assert_stata_close` from `tests/stata_validation/test_utils.py` for
+numeric arrays and scalars. For a labeled scalar, you can also use
+`tolerance_close` and assert its returned flag. Give each check a useful
+field name. The strict runner requires at least one measured comparison
+per passing case. Check labels, sample membership, omitted terms and
+unavailable diagnostics separately. Register new cases once in
+`scripts/validation/common.py` and run the [strict comparison suite](docs/validation/reproducible-validation.md).
+
 Never weaken tolerances or replace field-level comparison with visual
 inspection to make a test pass.
 
@@ -79,22 +87,20 @@ inspection to make a test pass.
 
 Every PR is gated by CI, which runs:
 
-- `ruff check src tests` and `mypy src`. Type errors fail CI in public
-  wrappers, the result schema, the runner and new modules. The remaining
-  solver exceptions are named individually in `pyproject.toml`.
+- `ruff check src tests scripts examples`, `ruff format --check src tests scripts examples` and `mypy src`. The type check includes every estimator.
 - Import smoke test
 - Unit and integration tests:
   `python -m pytest tests/ --ignore=tests/stata_validation`
 - Reproducible Stata validation case collection check (no Stata execution)
 - All nine example smoke scripts in `examples/` (no network, no Stata)
-- sdist/wheel build and clean-wheel install verification
+- Source distribution build, wheel build from that archive, strict Twine checks and a clean installation running an example
 
 Before opening a PR, please run locally:
 
 ```bash
 pip install -e ".[dev]"
 python -m pytest tests/ -v --ignore=tests/stata_validation
-pytest tests/stata_validation/ -v -s  # requires local Stata 17
+python scripts/validation/run_validation_all.py --strict  # requires Stata 17 and community commands
 python examples/demo_regress.py
 python examples/demo_panel_fe.py
 python examples/demo_reghdfe.py

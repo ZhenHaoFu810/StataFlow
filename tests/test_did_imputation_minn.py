@@ -15,13 +15,14 @@ def _panel(treated=24):
     time = np.tile(np.arange(1, 6), 2 * treated)
     cohort = np.where(unit < treated, 4.0, np.nan)
     effect = np.where(time - cohort == 0, 2.0, np.where(time - cohort == 1, 3.0, 0.0))
-    return pd.DataFrame({
-        "id": unit,
-        "t": time,
-        "g": cohort,
-        "y": 0.13 * (unit + 1) + 0.17 * time + effect
-        + np.random.default_rng(1885).normal(0, 0.4, len(unit)),
-    })
+    return pd.DataFrame(
+        {
+            "id": unit,
+            "t": time,
+            "g": cohort,
+            "y": 0.13 * (unit + 1) + 0.17 * time + effect + np.random.default_rng(1885).normal(0, 0.4, len(unit)),
+        }
+    )
 
 
 def _fit(data, **options):
@@ -35,9 +36,7 @@ def test_default_suppresses_both_events_with_24_treated_units():
 
 def test_explicit_zero_recovers_small_sample_stata_estimates():
     result = _fit(_panel(), minn=0)
-    np.testing.assert_allclose(
-        [c.beta for c in result.coefficients], [2.082695301622152, 2.941148020327091], rtol=1e-6
-    )
+    np.testing.assert_allclose([c.beta for c in result.coefficients], [2.082695301622152, 2.941148020327091], rtol=1e-6)
     assert not any(c.is_omitted for c in result.coefficients)
 
 
@@ -86,7 +85,7 @@ def test_allhorizons_discovers_periods_from_nonzero_treated_weights(unsupported_
     data = _panel()
     data["weight"] = np.where(data["t"] == 5, unsupported_weight, 1.0)
     result = _fit(data, minn=0, wtr="weight")
-    assert [row.name for row in result.coefficients] == ["weight_h0"]
+    assert [row.name for row in result.coefficients] == ["tau0"]
     assert result.sample.sample_mask == list(~((data["t"] == 5) & data["g"].notna()))
 
 
@@ -107,7 +106,7 @@ def test_saved_weights_include_suppressed_term():
     assert list(model.saveweights_) == [term.name for term in result.coefficients]
     assert model.saveweights_.index.equals(data.index)
     assert model.saveweights_.iloc[0].isna().all()
-    assert model.saveweights_["weight_h1"].iloc[1:].eq(0.0).all()
+    assert model.saveweights_["tau1"].iloc[1:].eq(0.0).all()
 
 
 @pytest.mark.parametrize("minn", [-1, 2.5, True])

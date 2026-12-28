@@ -29,7 +29,7 @@ Stata 17 对齐。社区命令只对支持矩阵中列明的子集作出结论�
 - DID：`did_imputation`、`eventstudyinteract`、`csdid`
 - RD：`rdrobust`
 
-`rdplot` 是另行导出的可视化辅助工具，不计入 14 个估计命令。
+`rdplot` 是另行导出的可视化辅助工具，不计入 14 个估计命令。1.5.0 对其分箱、标准误及拟合曲线增加了[单独的 Stata 对照](../../tests/stata_validation/test_rdplot.py)。
 
 ## 状态解释
 
@@ -43,14 +43,18 @@ Stata 17 对齐。社区命令只对支持矩阵中列明的子集作出结论�
 - Panel / FE / HDFE：`grunfeld`、`wagepan`
 - IV：`card`
 - Binary：`mroz`
-- Count：`crime1`、`countymurders_ca`
-- DID / Event Study：`ezunem`
+- Count：`crime1`、`ships`、`countymurders_ca`
+- DID / Event Study：`ezunem`、`jtrain`
 - RD：`rdrobust_senate`
 
-`ff3`、`ff5` 和 `jtrain` 也在数据集登记中，用于补充或历史比较。
+`ff3` 和 `ff5` 也在数据集登记中，用于补充或历史比较。
 详见[数据集登记](./dataset-registry.md)。
 
-## 发布汇总
+## 1.5.0 验证
+
+[发布记录](./README.zh-CN.md)列出了现场测试、Python 版本和覆盖率。运行 `python scripts/validation/run_validation_all.py --strict` 可按清单重新对照，任一跳过、失败、缺项或未登记案例都会让脚本失败。另见[数值边界](../release/known-issues.md)和[十个场景的性能测量](./performance-1.5.0.md)。
+
+## 2026 年 7 月发布汇总
 
 2026 年 7 月冻结的验证快照包含：
 

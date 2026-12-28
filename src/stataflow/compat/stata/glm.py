@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
-from stataflow.results.result import ResultSchema
 from stataflow.compat.stata._options import reject_unsupported_options
-from stataflow.estimators import Logit, Probit, Poisson
 from stataflow.compat.stata.factor_variables import (
     expand_factor_terms,
     get_underlying_vars,
     restore_factor_omitted_rows,
 )
+from stataflow.estimators import Logit, Poisson, Probit
+from stataflow.results.result import ResultSchema
 
 
 def logit(
@@ -20,8 +18,8 @@ def logit(
     x: list[str],
     *,
     vce: str = "ols",
-    cluster: Optional[str] = None,
-    aweight: Optional[str] = None,
+    cluster: str | None = None,
+    aweight: str | None = None,
     noconstant: bool = False,
     or_: bool = False,
     missing: str = "drop",
@@ -56,9 +54,7 @@ def logit(
         add_constant=not noconstant,
         missing=missing,
     )
-    return restore_factor_omitted_rows(
-        model.fit(vce=vce, cluster=cluster, eform=eform), data_expanded
-    )
+    return restore_factor_omitted_rows(model.fit(vce=vce, cluster=cluster, eform=eform), data_expanded)
 
 
 def probit(
@@ -67,8 +63,8 @@ def probit(
     x: list[str],
     *,
     vce: str = "ols",
-    cluster: Optional[str] = None,
-    aweight: Optional[str] = None,
+    cluster: str | None = None,
+    aweight: str | None = None,
     noconstant: bool = False,
     missing: str = "drop",
     **kwargs,
@@ -96,9 +92,7 @@ def probit(
         add_constant=not noconstant,
         missing=missing,
     )
-    return restore_factor_omitted_rows(
-        model.fit(vce=vce, cluster=cluster), data_expanded
-    )
+    return restore_factor_omitted_rows(model.fit(vce=vce, cluster=cluster), data_expanded)
 
 
 def poisson(
@@ -107,11 +101,11 @@ def poisson(
     x: list[str],
     *,
     vce: str = "ols",
-    cluster: Optional[str] = None,
-    aweight: Optional[str] = None,
+    cluster: str | None = None,
+    aweight: str | None = None,
     noconstant: bool = False,
-    exposure: Optional[str] = None,
-    offset: Optional[str] = None,
+    exposure: str | None = None,
+    offset: str | None = None,
     irr: bool = False,
     eform: bool = False,
     missing: str = "drop",
@@ -153,6 +147,4 @@ def poisson(
         add_constant=not noconstant,
         missing=missing,
     )
-    return restore_factor_omitted_rows(
-        model.fit(vce=vce, cluster=cluster, eform=eform), data_expanded
-    )
+    return restore_factor_omitted_rows(model.fit(vce=vce, cluster=cluster, eform=eform), data_expanded)

@@ -12,18 +12,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from stataflow.compat.stata import ivreghdfe, logit, ppmlhdfe, reghdfe, regress
 from stataflow.compat.stata.factor_variables import (
     expand_factor_terms,
     get_underlying_vars,
     parse_absorb,
 )
-from stataflow.compat.stata import regress, reghdfe, logit, ivreghdfe, ppmlhdfe
-
+from stataflow.estimators._absorb_spec import AbsorbSpec
 
 # ---------------------------------------------------------------------------
 # Parser unit tests
 # ---------------------------------------------------------------------------
-
 
 
 def _active_coefficients(result):
@@ -60,6 +59,58 @@ def test_parse_absorb_slope():
     assert r.has_intercept is True
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "",
+        "  ",
+        [],
+        None,
+        {"firm": "time"},
+        [()],
+        [None],
+        [42],
+        [(" ",)],
+        [(1, "time")],
+        [("firm", "")],
+        [("firm", [])],
+        [("firm", None)],
+        [("firm", ["time", " "])],
+        [("firm", ["time", 2])],
+        [("firm", "time", "False")],
+        [["firm", "time", 0]],
+        [("firm", "time", True, "ignored")],
+        [AbsorbSpec("firm", [], False)],
+        [AbsorbSpec("firm", ["time"], "False")],
+        [AbsorbSpec("firm", [None])],
+        "firm#c.",
+        "firm##c.()",
+        "firm#c.(   )",
+        "firm##c.(t t2",
+        "firm#c.t)",
+        "firm##c.(t t2)tail",
+        "firm#c.(t (t2))",
+        "firm###c.t",
+        "#c.t",
+        "firm#c.(x,y)",
+    ],
+)
+def test_parse_absorb_rejects_malformed_terms(invalid):
+    with pytest.raises(ValueError, match="absorb"):
+        parse_absorb(invalid)
+
+
+def test_parse_absorb_preserves_structured_terms_and_outer_tuple():
+    spec = AbsorbSpec("firm", ["t", "t2"], False)
+    assert parse_absorb(("firm", "year")) == parse_absorb("firm year")
+    assert parse_absorb([("firm",), "year"]) == parse_absorb("firm year")
+    assert parse_absorb([("firm", "t")]) == parse_absorb("firm##c.t")
+    assert parse_absorb([("firm", ["t", "t2"])]) == parse_absorb("firm##c.( t  t2 )")
+    assert parse_absorb([["firm", ("t", "t2"), False]]) == [spec]
+    assert parse_absorb([spec, "year"])[0] is spec
+    assert parse_absorb([AbsorbSpec("firm", [])]) == parse_absorb("firm")
+
+
 def test_expand_bare_and_continuous_equivalent():
     df = pd.DataFrame({"x1": [1.0, 2.0, 3.0]})
     _, cols_bare = expand_factor_terms(df, ["x1"])
@@ -92,8 +143,9 @@ def test_expand_continuous_full_interaction():
 def test_expand_categorical_interaction_only():
     df = pd.DataFrame({"g1": [1, 2, 2], "g2": [1, 1, 2]})
     df_out, cols = expand_factor_terms(df, ["i.g1#i.g2"])
-    # base for g1=1, g2=1 -> only 2#2 remains
-    assert cols == ["2.g1#2.g2"]
+    # Only the joint reference cell is omitted without either main effect.
+    assert cols == ["1b.g1#2.g2", "2.g1#1b.g2", "2.g1#2.g2"]
+    assert df_out["2.g1#1b.g2"].tolist() == [0.0, 1.0, 0.0]
     assert df_out["2.g1#2.g2"].tolist() == [0.0, 0.0, 1.0]
 
 
@@ -110,7 +162,8 @@ def test_expand_categorical_full_interaction():
 def test_expand_categorical_continuous_interaction_only():
     df = pd.DataFrame({"g": [1, 2, 1], "x": [1.0, 2.0, 3.0]})
     df_out, cols = expand_factor_terms(df, ["i.g#c.x"])
-    assert cols == ["2.g#c.x"]
+    assert cols == ["1b.g#c.x", "2.g#c.x"]
+    assert df_out["1b.g#c.x"].tolist() == [1.0, 0.0, 3.0]
     assert df_out["2.g#c.x"].tolist() == [0.0, 2.0, 0.0]
 
 
@@ -128,9 +181,7 @@ def test_regress_restores_stata_factor_base_rows_and_zero_vce():
             "x": np.tile(np.linspace(-1.0, 1.0, 12), 2),
         }
     )
-    df["y"] = 1.0 + 0.8 * (df["g"] == 2) + 1.5 * df["x"] + 0.2 * (
-        df["g"] == 2
-    ) * df["x"]
+    df["y"] = 1.0 + 0.8 * (df["g"] == 2) + 1.5 * df["x"] + 0.2 * (df["g"] == 2) * df["x"]
 
     result = regress(df, "y", ["i.g##c.x"])
 
@@ -306,11 +357,11 @@ def test_three_way_interaction():
     # 3-way # (interaction only)
     data, cols = expand_factor_terms(df.copy(), ["c.x1#c.x2#c.x3"])
     assert len(cols) == 1
-    assert cols[0] == "x1#x2#x3"
+    assert cols[0] == "c.x1#c.x2#c.x3"
     assert np.allclose(data[cols[0]], df["x1"] * df["x2"] * df["x3"])
     # 3-way ## (full factorial)
     data2, cols2 = expand_factor_terms(df.copy(), ["c.x1##c.x2##c.x3"])
-    expected = ["x1", "x2", "x3", "x1#x2", "x1#x3", "x2#x3", "x1#x2#x3"]
+    expected = ["x1", "x2", "c.x1#c.x2", "x3", "c.x1#c.x3", "c.x2#c.x3", "c.x1#c.x2#c.x3"]
     assert cols2 == expected
 
 
@@ -318,22 +369,61 @@ def test_three_way_interaction():
 # Wrapper equivalence tests (factor syntax vs manually-constructed columns)
 # ---------------------------------------------------------------------------
 
+
 def _make_interaction_data(n=200, seed=42):
     rng = np.random.default_rng(seed)
-    df = pd.DataFrame({
-        "y": rng.normal(0, 1, size=n),
-        "x1": rng.normal(0, 1, size=n),
-        "x2": rng.normal(0, 1, size=n),
-        "g": rng.choice([1, 2, 3], size=n),
-        "firm": rng.choice(range(10), size=n),
-        "year": rng.choice(range(5), size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(0, 1, size=n),
+            "x1": rng.normal(0, 1, size=n),
+            "x2": rng.normal(0, 1, size=n),
+            "g": rng.choice([1, 2, 3], size=n),
+            "firm": rng.choice(range(10), size=n),
+            "year": rng.choice(range(5), size=n),
+        }
+    )
     df["x1_x2"] = df["x1"] * df["x2"]
     df["g_2"] = (df["g"] == 2).astype(float)
     df["g_3"] = (df["g"] == 3).astype(float)
     df["g_2_x1"] = df["g_2"] * df["x1"]
     df["g_3_x1"] = df["g_3"] * df["x1"]
     return df
+
+
+@pytest.mark.parametrize("slopes,syntax", [("x2", "x2"), (["x2", "curve"], "(x2 curve)")])
+@pytest.mark.parametrize("intercept", [True, False])
+@pytest.mark.parametrize("with_year", [True, False])
+def test_reghdfe_structured_slopes_match_string(slopes, syntax, intercept, with_year):
+    df = _make_interaction_data()
+    df["curve"] = df.x2**2
+    term = f"firm{'##' if intercept else '#'}c.{syntax}"
+    structured = [("firm", slopes, intercept)]
+    if with_year:
+        term += " year"
+        structured.append("year")
+    expected = reghdfe(df, "y", ["x1"], absorb=term, vce="robust")
+    fit = reghdfe(df, "y", ["x1"], absorb=structured, vce="robust")
+    assert ("_cons" in fit.variance.row_names) == (intercept or with_year)
+    assert fit.variance.row_names == expected.variance.row_names
+    assert (fit.fit.df_a, fit.fit.df_resid) == (expected.fit.df_a, expected.fit.df_resid)
+    np.testing.assert_allclose([r.beta for r in fit.coefficients], [r.beta for r in expected.coefficients])
+    np.testing.assert_allclose(fit.variance.values, expected.variance.values, rtol=1e-10)
+    np.testing.assert_allclose(fit.predict("residuals"), expected.predict("residuals"), rtol=1e-10)
+
+    # Check the joint projection independently of how either input was parsed.
+    groups = pd.get_dummies(df.firm, dtype=float).to_numpy()
+    blocks = [df.x1.to_numpy(), groups * df.x2.to_numpy()[:, None]]
+    if intercept:
+        blocks.append(groups)
+    if isinstance(slopes, list):
+        blocks.append(groups * df.curve.to_numpy()[:, None])
+    if with_year:
+        blocks.append(pd.get_dummies(df.year, dtype=float).to_numpy())
+    design = np.column_stack(blocks)
+    beta, _, rank, _ = np.linalg.lstsq(design, df.y, rcond=None)
+    assert fit.fit.df_resid == len(df) - rank
+    assert fit.coefficients[0].beta == pytest.approx(beta[0], rel=1e-9)
+    np.testing.assert_allclose(fit.predict("residuals"), df.y - design @ beta, atol=1e-10)
 
 
 def test_regress_continuous_interaction_equals_manual():
@@ -380,7 +470,7 @@ def test_reghdfe_bare_continuous_full_interaction_equals_manual():
     py_names = [c.name for c in factor_coefficients]
     mn_names = [c.name for c in res_manual.coefficients]
     assert len(py_names) == len(mn_names)
-    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients):
+    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients, strict=True):
         assert pytest.approx(pyc.beta, rel=1e-10) == mnc.beta
         assert pytest.approx(pyc.std_err, rel=1e-10) == mnc.std_err
 
@@ -418,7 +508,7 @@ def test_regress_explicit_base_full_interaction_equals_manual():
     py_names = [c.name for c in factor_coefficients]
     mn_names = [c.name for c in res_manual.coefficients]
     assert len(py_names) == len(mn_names)
-    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients):
+    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients, strict=True):
         assert pytest.approx(pyc.beta, rel=1e-10) == mnc.beta
         assert pytest.approx(pyc.std_err, rel=1e-10) == mnc.std_err
 
@@ -436,7 +526,7 @@ def test_reghdfe_explicit_base_full_interaction_equals_manual():
     py_names = [c.name for c in factor_coefficients]
     mn_names = [c.name for c in res_manual.coefficients]
     assert len(py_names) == len(mn_names)
-    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients):
+    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients, strict=True):
         assert pytest.approx(pyc.beta, rel=1e-10) == mnc.beta
         assert pytest.approx(pyc.std_err, rel=1e-10) == mnc.std_err
 
@@ -444,11 +534,13 @@ def test_reghdfe_explicit_base_full_interaction_equals_manual():
 def test_logit_factor_syntax_runs_and_matches_manual():
     rng = np.random.default_rng(99)
     n = 200
-    df = pd.DataFrame({
-        "y": rng.binomial(1, 0.5, size=n),
-        "x1": rng.normal(0, 1, size=n),
-        "x2": rng.normal(0, 1, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.binomial(1, 0.5, size=n),
+            "x1": rng.normal(0, 1, size=n),
+            "x2": rng.normal(0, 1, size=n),
+        }
+    )
     df["x1_x2"] = df["x1"] * df["x2"]
     res_factor = logit(df, y="y", x=["c.x1##c.x2"])
     res_manual = logit(df, y="y", x=["x1", "x2", "x1_x2"])
@@ -466,7 +558,7 @@ def test_reghdfe_mixed_order_factor_equals_manual():
     py_names = [c.name for c in factor_coefficients]
     mn_names = [c.name for c in res_manual.coefficients]
     assert len(py_names) == len(mn_names)
-    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients):
+    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients, strict=True):
         assert pytest.approx(pyc.beta, rel=1e-10) == mnc.beta
         assert pytest.approx(pyc.std_err, rel=1e-10) == mnc.std_err
 
@@ -475,33 +567,38 @@ def test_ivreghdfe_factor_syntax_equals_manual():
     """ivreghdfe with factor term in x_exog should match manual columns."""
     rng = np.random.default_rng(42)
     n = 300
-    df = pd.DataFrame({
-        "y": rng.normal(0, 1, size=n),
-        "x1": rng.normal(0, 1, size=n),
-        "x_endog": rng.normal(0, 1, size=n),
-        "z1": rng.normal(0, 1, size=n),
-        "z2": rng.normal(0, 1, size=n),
-        "g": rng.choice([1, 2, 3], size=n),
-        "firm": rng.choice(range(10), size=n),
-        "year": rng.choice(range(5), size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(0, 1, size=n),
+            "x1": rng.normal(0, 1, size=n),
+            "x_endog": rng.normal(0, 1, size=n),
+            "z1": rng.normal(0, 1, size=n),
+            "z2": rng.normal(0, 1, size=n),
+            "g": rng.choice([1, 2, 3], size=n),
+            "firm": rng.choice(range(10), size=n),
+            "year": rng.choice(range(5), size=n),
+        }
+    )
     df["g_2"] = (df["g"] == 2).astype(float)
     df["g_3"] = (df["g"] == 3).astype(float)
     df["g_2_x1"] = df["g_2"] * df["x1"]
     df["g_3_x1"] = df["g_3"] * df["x1"]
     res_factor = ivreghdfe(
-        df, y="y", x_exog=["c.x1##i.g"], x_endog=["x_endog"],
-        instruments=["z1", "z2"], absorb="firm year"
+        df, y="y", x_exog=["c.x1##i.g"], x_endog=["x_endog"], instruments=["z1", "z2"], absorb="firm year"
     )
     res_manual = ivreghdfe(
-        df, y="y", x_exog=["g_2", "g_3", "x1", "g_2_x1", "g_3_x1"], x_endog=["x_endog"],
-        instruments=["z1", "z2"], absorb="firm year"
+        df,
+        y="y",
+        x_exog=["g_2", "g_3", "x1", "g_2_x1", "g_3_x1"],
+        x_endog=["x_endog"],
+        instruments=["z1", "z2"],
+        absorb="firm year",
     )
     factor_coefficients = _active_coefficients(res_factor)
     py_names = [c.name for c in factor_coefficients]
     mn_names = [c.name for c in res_manual.coefficients]
     assert len(py_names) == len(mn_names)
-    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients):
+    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients, strict=True):
         assert pytest.approx(pyc.beta, rel=1e-10) == mnc.beta
         assert pytest.approx(pyc.std_err, rel=1e-10) == mnc.std_err
 
@@ -510,28 +607,26 @@ def test_ppmlhdfe_factor_syntax_equals_manual():
     """ppmlhdfe with i.g##c.x1 should match manual dummy + interaction columns."""
     rng = np.random.default_rng(123)
     n = 300
-    df = pd.DataFrame({
-        "y": rng.poisson(2, size=n).astype(float) + 0.1,
-        "x1": rng.normal(0, 1, size=n),
-        "g": rng.choice([1, 2, 3], size=n),
-        "exporter": rng.choice(range(8), size=n),
-        "importer": rng.choice(range(6), size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.poisson(2, size=n).astype(float) + 0.1,
+            "x1": rng.normal(0, 1, size=n),
+            "g": rng.choice([1, 2, 3], size=n),
+            "exporter": rng.choice(range(8), size=n),
+            "importer": rng.choice(range(6), size=n),
+        }
+    )
     df["g_2"] = (df["g"] == 2).astype(float)
     df["g_3"] = (df["g"] == 3).astype(float)
     df["g_2_x1"] = df["g_2"] * df["x1"]
     df["g_3_x1"] = df["g_3"] * df["x1"]
-    res_factor = ppmlhdfe(
-        df, y="y", x=["i.g##c.x1"], absorb="exporter importer"
-    )
-    res_manual = ppmlhdfe(
-        df, y="y", x=["g_2", "g_3", "x1", "g_2_x1", "g_3_x1"], absorb="exporter importer"
-    )
+    res_factor = ppmlhdfe(df, y="y", x=["i.g##c.x1"], absorb="exporter importer")
+    res_manual = ppmlhdfe(df, y="y", x=["g_2", "g_3", "x1", "g_2_x1", "g_3_x1"], absorb="exporter importer")
     factor_coefficients = _active_coefficients(res_factor)
     py_names = [c.name for c in factor_coefficients]
     mn_names = [c.name for c in res_manual.coefficients]
     assert len(py_names) == len(mn_names)
-    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients):
+    for pyc, mnc in zip(factor_coefficients, res_manual.coefficients, strict=True):
         assert pytest.approx(pyc.beta, rel=1e-10) == mnc.beta
         assert pytest.approx(pyc.std_err, rel=1e-10) == mnc.std_err
 
@@ -568,6 +663,7 @@ def test_string_factor_rejected_message():
 # FVAR-001: underlying variable extraction and sample screening
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "term,expected",
     [
@@ -586,11 +682,13 @@ def test_get_underlying_vars(term, expected):
 
 def test_factor_screening_changes_base_category():
     """FVAR-001: missing x for g=1 rows must shift base category to g=2."""
-    df = pd.DataFrame({
-        "g": [1, 1, 2, 2, 2, 3, 3, 3],
-        "x": [np.nan, np.nan, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
-        "y": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
-    })
+    df = pd.DataFrame(
+        {
+            "g": [1, 1, 2, 2, 2, 3, 3, 3],
+            "x": [np.nan, np.nan, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            "y": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+        }
+    )
     res = regress(df, y="y", x=["i.g##c.x"])
     names = [c.name for c in _active_coefficients(res)]
     assert "2.g" not in names

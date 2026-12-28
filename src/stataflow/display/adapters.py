@@ -82,7 +82,11 @@ def _title(result: ResultSchema, command: str) -> str:
 
 
 def _inference_label(result: ResultSchema, command: str) -> str:
+    if result.model.family_metadata.get("inference") == "t":
+        return "t"
     family = result.model.estimator_family.lower()
+    if command in {"ivregress 2sls", "ivregress_2sls"} or family == "iv_2sls":
+        return "z"
     if command in _GLM_COMMANDS | _DID_COMMANDS | _RD_COMMANDS:
         return "z"
     if family in {"glm", "ppml", "ppmlhdfe", "csdid", "rd", "rdrobust"}:
@@ -92,7 +96,10 @@ def _inference_label(result: ResultSchema, command: str) -> str:
 
 def _coefficient_table(result: ResultSchema, command: str, show_ci: bool) -> DisplayTable:
     statistic = _inference_label(result, command)
-    headers = ["", "Coef.", "Std. err.", statistic, f"P>|{statistic}|"]
+    estimate_label = "Coef."
+    if result.model.family_metadata.get("eform"):
+        estimate_label = "Odds ratio" if command == "logit" else "IRR"
+    headers = ["", estimate_label, "Std. err.", statistic, f"P>|{statistic}|"]
     if show_ci:
         level = result.model.family_metadata.get("confidence_level")
         label = f"[{level:g}% conf. interval]" if level is not None else "[conf. interval]"
@@ -152,6 +159,9 @@ def _model_test_fields(result: ResultSchema, command: str) -> list[DisplayField]
         statistic_label = label
     probability_label = "Prob > F" if label.lower().startswith("f") else "Prob > chi2"
     fields = [_field(statistic_label, format_number(statistic, 2))]
+    scope = result.model.family_metadata.get("model_test_scope")
+    if scope:
+        fields.append(_field("Joint test", str(scope)))
     if not is_missing(pvalue):
         fields.append(_field(probability_label, format_pvalue(pvalue)))
     return fields
@@ -252,16 +262,29 @@ def _iv_section(result: ResultSchema) -> DisplaySection | None:
                 format_number(widstat, 4),
             )
         )
-    hansen = iv.overidentification_stat
-    if hansen is None:
-        hansen = diagnostics.hansen_j
-    if hansen is not None:
-        fields.append(_field("Hansen J", format_number(hansen, 4)))
-    hansen_p = iv.overidentification_pvalue
-    if hansen_p is None:
-        hansen_p = diagnostics.hansen_j_pvalue
-    if hansen_p is not None:
-        fields.append(_field("Hansen J p-value", format_pvalue(hansen_p)))
+    label = iv.overidentification_label
+    statistic = iv.overidentification_stat
+    pvalue = iv.overidentification_pvalue
+    if statistic is None and diagnostics.hansen_j is not None:
+        label = "Hansen J"
+        statistic = diagnostics.hansen_j
+        pvalue = diagnostics.hansen_j_pvalue
+    if statistic is not None:
+        # Older serialized results omit the label. Only infer the test for
+        # known cases rather than relabel a legacy 2SLS value as a score test.
+        if not label:
+            if result.model.vcetype == "ols":
+                label = "Sargan"
+            elif iv.estimator == "GMM2S":
+                label = "Hansen J"
+            else:
+                label = "Overidentification statistic"
+        fields.append(_field(label, format_number(statistic, 4)))
+        if pvalue is not None:
+            fields.append(_field(f"{label} p-value", format_pvalue(pvalue)))
+    if iv.basmann_stat is not None:
+        fields.append(_field("Basmann", format_number(iv.basmann_stat, 4)))
+        fields.append(_field("Basmann p-value", format_pvalue(iv.basmann_pvalue)))
 
     tables: list[DisplayTable] = []
     if iv.first_stage:
@@ -317,6 +340,9 @@ def _rd_section(result: ResultSchema) -> DisplaySection | None:
     for label, value in (
         ("Outcome", rd.outcome_variable),
         ("Running variable", rd.running_variable),
+        ("Treatment", rd.treatment_variable),
+        ("First-stage jump", format_number(rd.first_stage) if rd.first_stage is not None else None),
+        ("First-stage SE", format_number(rd.first_stage_se) if rd.first_stage_se is not None else None),
         ("Cutoff", format_number(rd.cutoff) if rd.cutoff is not None else None),
         ("Kernel", rd.kernel),
         ("Bandwidth selection", rd.bwselect),

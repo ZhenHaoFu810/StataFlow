@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, dev]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -15,10 +18,12 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -31,13 +36,13 @@ jobs:
       - name: Lint and type check
         if: matrix.python-version == '3.10'
         run: |
-          ruff check src tests
+          ruff check src tests scripts examples
+          ruff format --check src tests scripts examples
           mypy src
 
       - name: Import smoke
         run: |
-          python -c "import stataflow; assert stataflow.__version__ == '1.4.0', stataflow.__version__"
-          python -c "from importlib.metadata import version; assert version('StataFlow') == '1.4.0', version('StataFlow')"
+          python -c "import stataflow; from importlib.metadata import version; assert stataflow.__version__ == version('StataFlow') == '1.5.0'"
 
       - name: Run unit and integration tests
         run: |
@@ -64,7 +69,8 @@ jobs:
 
       - name: Build sdist and wheel
         run: |
-          python -m build --sdist --wheel --outdir dist_tmp
+          python -m build --outdir dist_tmp
+          python -m twine check --strict dist_tmp/*
 
       - name: Verify clean wheel install
         run: |
@@ -80,5 +86,5 @@ jobs:
           python -m pip install "${wheels[0]}"
           python -m pip check
           cd clean_venv
-          python -c "import pathlib, stataflow; path = pathlib.Path(stataflow.__file__).resolve(); assert stataflow.__version__ == '1.4.0', stataflow.__version__; assert 'site-packages' in str(path), path"
-          python -c "from importlib.metadata import version; assert version('StataFlow') == '1.4.0', version('StataFlow')"
+          python -c "import pathlib, stataflow; from importlib.metadata import version; assert stataflow.__version__ == version('StataFlow') == '1.5.0'; assert 'site-packages' in pathlib.Path(stataflow.__file__).parts"
+          python -I ../examples/demo_regress.py

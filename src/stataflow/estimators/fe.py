@@ -6,20 +6,25 @@ Implements fixed effects (within) regression for panel data.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
-from typing import Optional
-from types import SimpleNamespace
-from scipy.stats import t as t_dist, f as f_dist
+from scipy.stats import f as f_dist
+from scipy.stats import t as t_dist
+
+from stataflow.estimators._absorption import absorb_columns, solve_design
+from stataflow.estimators._sample import estimation_frame
+from stataflow.estimators._vce_utils import compute_cluster_meat, detect_collinear_columns, panel_wald
 from stataflow.results.result import (
-    ResultSchema,
-    ModelInfo,
-    SampleInfo,
-    FitInfo,
     CoefficientRow,
-    VarianceInfo,
     DiagnosticsInfo,
+    FitInfo,
+    ModelInfo,
     ProvenanceInfo,
+    ResultSchema,
+    SampleInfo,
+    VarianceInfo,
 )
 
 
@@ -56,7 +61,7 @@ class FixedEffectsOLS:
         fe: str,
         add_constant: bool = False,
         weights=None,
-        weight_type: Optional[str] = None,
+        weight_type: str | None = None,
         missing: str = "drop",
     ):
         self.data = data
@@ -81,18 +86,17 @@ class FixedEffectsOLS:
 
         # Fitted state
         self._is_fitted: bool = False
-        self._beta: Optional[np.ndarray] = None
-        self._cov_beta: Optional[np.ndarray] = None
-        self._result: Optional[ResultSchema] = None
-        self._df_clean: Optional[pd.DataFrame] = None
-        self._entity_effects: Optional[pd.Series] = None
+        self._beta: np.ndarray | None = None
+        self._cov_beta: np.ndarray | None = None
+        self._result: ResultSchema | None = None
+        self._df_clean: pd.DataFrame | None = None
         self._constant: float = 0.0
-        self._y_w: Optional[np.ndarray] = None
-        self._X_w: Optional[np.ndarray] = None
+        self._y_w: np.ndarray | None = None
+        self._X_w: np.ndarray | None = None
 
-    def _prepare_data(self, cluster_var: Optional[str] = None) -> tuple[
-        pd.DataFrame, np.ndarray, np.ndarray, list[bool], Optional[np.ndarray]
-    ]:
+    def _prepare_data(
+        self, cluster_var: str | None = None
+    ) -> tuple[pd.DataFrame, np.ndarray, np.ndarray, list[bool], np.ndarray | None]:
         """
         Prepare data and apply within transformation.
 
@@ -114,7 +118,7 @@ class FixedEffectsOLS:
         if cluster_var is not None and cluster_var not in all_vars:
             all_vars.append(cluster_var)
 
-        df = self.data[all_vars].copy()
+        df = estimation_frame(self.data, all_vars)
         self._n_input_rows = len(df)
 
         # Drop missing values
@@ -135,13 +139,14 @@ class FixedEffectsOLS:
         # Demean outcomes and regressors within entities. FE and cluster
         # identifiers may be strings and are used only for grouping.
         self._coef_names = list(self.x)
-        variables = df[[self.y, *self.x]].astype(np.float64)
-        within = variables - variables.groupby(df[self.fe], observed=True).transform("mean")
-        y_w = within[self.y].to_numpy()
-        X_w = within[self.x].to_numpy()
-
-        if len(y_w) == 0:
+        if df.empty:
             raise ValueError("No observations remain after sample screening (all rows have missing values).")
+        variables = df[[self.y, *self.x]].to_numpy(dtype=float)
+        if not np.isfinite(variables).all():
+            raise ValueError("Outcome and regressors must be finite after sample screening")
+        codes, _ = pd.factorize(df[self.fe], sort=False)
+        within = absorb_columns(variables, [codes])
+        y_w, X_w = within[:, 0], within[:, 1:]
         if X_w.shape[1] == 0:
             raise ValueError("Design matrix has 0 columns after sample screening. No regressors available.")
 
@@ -150,7 +155,7 @@ class FixedEffectsOLS:
     def fit(
         self,
         vce: str = "ols",
-        cluster: Optional[str] = None,
+        cluster: str | None = None,
         alpha: float = 0.05,
     ) -> ResultSchema:
         """
@@ -172,11 +177,14 @@ class FixedEffectsOLS:
         ResultSchema
             Fitted result object.
         """
-        # Validate inputs
+        if not 0 < alpha < 1:
+            raise ValueError("alpha must be between 0 and 1")
         if vce not in ("ols", "robust", "cluster"):
             raise ValueError(f"vce='{vce}' not supported for FE. Use 'ols', 'robust', or 'cluster'.")
         if vce == "cluster" and cluster is None:
             raise ValueError("cluster variable required when vce='cluster'. Pass cluster='...'.")
+        if vce == "robust" and cluster is not None and cluster != self.fe:
+            raise ValueError("xtreg_fe: vce='robust' clusters on the panel. Use vce='cluster' to specify cluster.")
         if vce not in ("cluster", "robust") and cluster is not None:
             raise ValueError("cluster only used when vce='cluster' or vce='robust'.")
 
@@ -197,31 +205,30 @@ class FixedEffectsOLS:
         if panel_robust:
             cluster_arr = df_clean[self.fe].to_numpy()
 
-        # Detect within-collinearity (group-invariant variables become collinear)
-        from stataflow.estimators._vce_utils import detect_collinear_columns
-        X_w, dropped_cols, kept_indices = detect_collinear_columns(X_w, self._coef_names)
-        if dropped_cols:
-            self._coef_names = [self._coef_names[i] for i in kept_indices]
-        if X_w.shape[1] == 0:
+        if cluster is not None and cluster != self.fe:
+            spread = df_clean.groupby(self.fe, observed=True)[cluster].nunique()
+            if (spread > 1).any():
+                raise ValueError("xtreg_fe: panels must be nested within clusters (Stata r(498))")
+
+        varying = np.any(X_w != 0, axis=0)
+        active = [name for name, keep in zip(self.x, varying, strict=True) if keep]
+        dropped_cols = [name for name, keep in zip(self.x, varying, strict=True) if not keep]
+        X_w, redundant, kept_indices = detect_collinear_columns(X_w[:, varying], active)
+        dropped_cols += redundant
+        self._coef_names = [active[i] for i in kept_indices]
+        if X_w.shape[1] == 0 or not np.any(X_w):
             raise ValueError("All regressors are collinear after within transformation")
         k = X_w.shape[1]
         self._active_x = list(self._coef_names)
         self._X_w = X_w
 
-        # OLS on within-transformed data
-        XtX = X_w.T @ X_w
-        Xty = X_w.T @ y_w
-        beta = np.linalg.solve(XtX, Xty)
-
-        # Residuals and fitted values (on within-transformed scale)
-        y_hat_w = X_w @ beta
-        residuals_w = y_w - y_hat_w
+        beta, residuals_w, influence = solve_design(X_w, y_w)
 
         # Sum of squared residuals (from within regression)
-        rss = float(np.sum(residuals_w ** 2))
+        rss = float(np.sum(residuals_w**2))
 
         # Total sum of squares (within): sum of (y_w)^2
-        tss_w = float(np.sum(y_w ** 2))
+        tss_w = float(np.sum(y_w**2))
         mss_w = tss_w - rss
 
         # Within R-squared
@@ -235,6 +242,8 @@ class FixedEffectsOLS:
         else:
             df_model_fe = float(k + (G - 1))
         df_resid_fe = float(n - G - k)
+        if df_resid_fe <= 0 and vce_eff == "cluster":
+            raise ValueError("No residual degrees of freedom for clustered fixed-effect inference")
 
         # RMSE
         if vce_eff == "cluster":
@@ -245,35 +254,23 @@ class FixedEffectsOLS:
 
         # Adjusted within R-squared. Clustered / panel-robust xtreg uses N-k-1.
         r2_adj_denominator = (n - k - 1) if vce_eff == "cluster" else df_resid_fe
-        r2_adj = (
-            1.0 - (1.0 - r2) * (n - 1) / r2_adj_denominator
-            if r2_adj_denominator > 0
-            else 0.0
-        )
+        r2_adj = 1.0 - (1.0 - r2) * (n - 1) / r2_adj_denominator if r2_adj_denominator > 0 else 0.0
 
         # Variance-covariance matrix
         cluster_count = None
         sigma_e2 = rss / df_resid_fe if df_resid_fe > 0 else 0.0
 
         if vce_eff == "ols":
-            # Conventional homoskedastic VCE
-            cov_beta = sigma_e2 * np.linalg.inv(XtX)
-        elif vce_eff == "cluster":
-            # Cluster-robust / panel-robust VCE (Stata xtreg, fe robust ≡ cluster panel)
-            XtX_inv = np.linalg.inv(XtX)
-
-            from stataflow.estimators._vce_utils import compute_cluster_meat
-            meat, cluster_count = compute_cluster_meat(X_w, residuals_w, cluster_arr)
-
-            # Stata xtreg, fe vce(cluster) uses: G/(G-1) * (N-1)/(N-k-1)
-            n_adj = (n - 1) / (n - k - 1) if n > k + 1 else 1.0
-            g_adj = cluster_count / (cluster_count - 1) if cluster_count > 1 else 1.0
-            cov_beta = n_adj * g_adj * XtX_inv @ meat @ XtX_inv
-
-            df_resid_fe = float(cluster_count - 1)
-            rmse = np.sqrt(rss / (n - k - 1)) if (n - k - 1) > 0 else 0.0
+            cov_beta = sigma_e2 * (influence.T @ influence)
         else:
-            raise ValueError(f"Internal VCE path error: vce_eff={vce_eff!r}")
+            assert cluster_arr is not None
+            meat, cluster_count = compute_cluster_meat(influence, residuals_w, cluster_arr)
+            if cluster_count < 2:
+                raise ValueError("cluster-robust VCE requires at least 2 clusters")
+            n_adj = (n - 1) / (n - k - 1)
+            g_adj = cluster_count / (cluster_count - 1)
+            cov_beta = n_adj * g_adj * meat
+            df_resid_fe = float(cluster_count - 1)
 
         # Standard errors
         diag_cov = np.diag(cov_beta)
@@ -281,123 +278,77 @@ class FixedEffectsOLS:
         se = np.sqrt(diag_cov)
 
         # t-statistics and p-values
-        t_stats = beta / se
-        p_values = 2 * (1 - t_dist.cdf(np.abs(t_stats), df=df_resid_fe))
+        t_stats = np.divide(beta, se, out=np.full_like(beta, np.nan), where=se > 0)
+        p_values = 2 * t_dist.sf(np.abs(t_stats), df=df_resid_fe)
 
         # Confidence intervals
         t_crit = t_dist.ppf(1 - alpha / 2, df=df_resid_fe)
         ci_low = beta - t_crit * se
         ci_high = beta + t_crit * se
 
-        # F-statistic: F(k, df_resid) testing all slope coefficients = 0
-        if k > 0 and df_resid_fe > 0:
-            if vce_eff == "ols":
-                if rss == 0:
-                    f_stat = float("inf")
-                    f_pvalue = 0.0
-                else:
-                    f_stat = (mss_w / k) / (rss / df_resid_fe)
-                    f_pvalue = 1 - f_dist.cdf(
-                        f_stat, dfn=df_model_fe, dfd=df_resid_fe
-                    )
-            else:
-                # Wald F for cluster / panel-robust
-                try:
-                    cov_inv = np.linalg.inv(cov_beta)
-                    wald_stat = float(beta @ cov_inv @ beta)
-                    f_stat = wald_stat / k
-                    f_pvalue = 1 - f_dist.cdf(f_stat, dfn=k, dfd=df_resid_fe)
-                except np.linalg.LinAlgError:
-                    f_stat = None
-                    f_pvalue = None
+        warnings = []
+        if dropped_cols:
+            warnings.append(f"Collinear variables dropped: {', '.join(dropped_cols)}")
+        if vce_eff == "ols":
+            rank = k + int(self.add_constant)
+            test_df = k
+            f_stat = (mss_w / k) / (rss / df_resid_fe) if rss > 0 and df_resid_fe > 0 else None
         else:
-            f_stat = None
-            f_pvalue = None
+            f_stat, rank, test_df = panel_wald(beta, cov_beta, native_test=True)
+            df_model_fe = float(max(rank - 1, 0))
+            if f_stat is None:
+                warnings.append("The joint F test is unavailable because the restrictions have deficient rank.")
+        f_pvalue = None if f_stat is None else f_dist.sf(f_stat, dfn=k, dfd=df_resid_fe)
 
         # Build coefficient rows
         # Optionally add _cons (grand mean of entity effects)
         coef_rows = []
         for i, name in enumerate(self._coef_names):
-            coef_rows.append(CoefficientRow(
-                name=name,
-                beta=float(beta[i]),
-                std_err=float(se[i]),
-                t_stat=float(t_stats[i]),
-                p_value=float(p_values[i]),
-                ci_low=float(ci_low[i]),
-                ci_high=float(ci_high[i]),
-            ))
-
-        # Recover entity effects for postestimation
-        entity_means = df_clean.groupby(self.fe)[[self.y] + self._coef_names].mean()
-        alpha_i = entity_means[self.y].values - entity_means[self._coef_names].values @ beta
-        self._entity_effects = pd.Series(alpha_i, index=entity_means.index)
+            coef_rows.append(
+                CoefficientRow(
+                    name=name,
+                    beta=float(beta[i]),
+                    std_err=float(se[i]),
+                    t_stat=float(t_stats[i]),
+                    p_value=float(p_values[i]),
+                    ci_low=float(ci_low[i]),
+                    ci_high=float(ci_high[i]),
+                )
+            )
 
         # Add constant (grand mean) if requested
         cov_beta_cons = None
         if self.add_constant:
             # Stata reports ybar - xbar*b, which is the observation-weighted
             # mean of the recovered entity effects on unbalanced panels.
-            grand_mean = float(
-                df_clean[self.y].mean()
-                - df_clean[self._coef_names].mean().to_numpy() @ beta
-            )
+            grand_mean = float(df_clean[self.y].mean() - df_clean[self._coef_names].mean().to_numpy() @ beta)
             self._constant = grand_mean
 
-            # Build LSDV design matrix for consistent VCE expansion
-            unique_entities = df_clean[self.fe].unique()
-            G = len(unique_entities)
-            D = np.zeros((n, G))
-            for j, entity in enumerate(unique_entities):
-                D[df_clean[self.fe].values == entity, j] = 1
+            # The reported constant is mean(y) - mean(x)'b. Its influence
+            # needs only within-regression scores and the sample means.
+            xbar = df_clean[self._coef_names].mean().to_numpy(dtype=float)
+            cov_beta_cons = -cov_beta @ xbar
+            var_grand_mean = float(-xbar @ cov_beta_cons)
+            if vce_eff == "ols":
+                var_grand_mean += sigma_e2 / n
+            se_grand_mean = np.sqrt(max(var_grand_mean, 0.0))
 
-            X_full = np.column_stack([df_clean[self._coef_names].values, D])
-            y_orig = df_clean[self.y].values.astype(np.float64)
-            beta_full = np.linalg.solve(X_full.T @ X_full, X_full.T @ y_orig)
-            residuals_full = y_orig - X_full @ beta_full
-            XtX_inv_full = np.linalg.inv(X_full.T @ X_full)
-
-            if vce_eff == "cluster":
-                from stataflow.estimators._vce_utils import compute_cluster_meat
-                meat_full, cluster_count_for_lsdv = compute_cluster_meat(
-                    X_full, residuals_full, cluster_arr
-                )
-                n_adj_lsdv = (n - 1) / (n - k - 1) if n > k + 1 else 1.0
-                g_adj_lsdv = (
-                    cluster_count_for_lsdv / (cluster_count_for_lsdv - 1)
-                    if cluster_count_for_lsdv > 1
-                    else 1.0
-                )
-                V_full = n_adj_lsdv * g_adj_lsdv * XtX_inv_full @ meat_full @ XtX_inv_full
-            else:
-                sigma2_full = np.sum(residuals_full ** 2) / (n - G - k) if (n - G - k) > 0 else 0.0
-                V_full = sigma2_full * XtX_inv_full
-
-            # Extract Var(grand_mean) and Cov(beta_slopes, grand_mean)
-            V_alpha = V_full[k:, k:]
-            entity_weights = np.array([
-                np.mean(df_clean[self.fe].to_numpy() == entity)
-                for entity in unique_entities
-            ])
-            var_grand_mean = float(entity_weights @ V_alpha @ entity_weights)
-            se_grand_mean = np.sqrt(max(var_grand_mean, 0))
-            Cov_beta_alpha = V_full[:k, k:]
-            cov_beta_cons = Cov_beta_alpha @ entity_weights
-
-            t_stat_grand = grand_mean / se_grand_mean
-            p_value_grand = 2 * (1 - t_dist.cdf(np.abs(t_stat_grand), df=df_resid_fe))
+            t_stat_grand = grand_mean / se_grand_mean if se_grand_mean > 0 else np.nan
+            p_value_grand = 2 * t_dist.sf(np.abs(t_stat_grand), df=df_resid_fe)
             ci_low_grand = grand_mean - t_crit * se_grand_mean
             ci_high_grand = grand_mean + t_crit * se_grand_mean
 
-            coef_rows.append(CoefficientRow(
-                name="_cons",
-                beta=grand_mean,
-                std_err=se_grand_mean,
-                t_stat=t_stat_grand,
-                p_value=p_value_grand,
-                ci_low=ci_low_grand,
-                ci_high=ci_high_grand,
-            ))
+            coef_rows.append(
+                CoefficientRow(
+                    name="_cons",
+                    beta=grand_mean,
+                    std_err=se_grand_mean,
+                    t_stat=t_stat_grand,
+                    p_value=p_value_grand,
+                    ci_low=ci_low_grand,
+                    ci_high=ci_high_grand,
+                )
+            )
 
         # Expand VCE to include _cons if present
         if self.add_constant and cov_beta_cons is not None:
@@ -436,9 +387,10 @@ class FixedEffectsOLS:
         result.fit = FitInfo(
             df_model=df_model_fe,
             df_resid=df_resid_fe,
-            rank=k,  # Only slope parameters
+            rank=rank,
+            df_a=float(G - 1),
             rss=rss,
-            tss=tss_w,
+            tss=float(np.sum((df_clean[self.y].to_numpy(dtype=float) - df_clean[self.y].mean()) ** 2)),
             mss=mss_w,
             rmse=rmse,
             r2=r2,
@@ -447,7 +399,8 @@ class FixedEffectsOLS:
             f_pvalue=f_pvalue,
             model_test="F",
             model_stat=f_stat,
-            model_df_num=df_model_fe,
+            # Stata's reported F tests the k slopes, distinct from e(df_m).
+            model_df_num=float(test_df),
             model_df_den=df_resid_fe,
             model_pvalue=f_pvalue,
         )
@@ -459,7 +412,7 @@ class FixedEffectsOLS:
         result.diagnostics = DiagnosticsInfo(
             residual_df_correction="within",
             cluster_count=cluster_count,
-            warnings=[],
+            warnings=warnings,
         )
         result.provenance = ProvenanceInfo(
             source="python",
@@ -472,60 +425,52 @@ class FixedEffectsOLS:
         self._beta = beta
         self._cov_beta = cov_beta
         self._result = result
-        result._model = self
+        result._attach_model(self)
 
         result.validate()
         return result
 
-    def predict(self, type: str = "xb", newdata: Optional[pd.DataFrame] = None) -> np.ndarray:
-        """Generate predictions after fitting.
+    def predict(self, type: str = "xb", newdata: pd.DataFrame | None = None) -> np.ndarray:
+        """Return linear, panel-specific or residual predictions.
 
-        Matches Stata's xtreg, fe semantics:
-        - predict, xb returns x*b + _cons (grand mean of entity effects)
-        - predict, residuals returns y - xb
+        ``e`` is the within-panel error, ``u`` is the estimated panel effect,
+        and ``xbu`` includes that effect. The historical ``residuals`` option
+        is an alias for the composite error ``ue`` (y minus xb).
         """
         if not self._is_fitted:
             raise ValueError("Model has not been fitted. Call fit() first.")
-        if type not in ("xb", "residuals"):
-            raise ValueError(f"type='{type}' not supported for FE. Use 'xb' or 'residuals'.")
-
-        grand_mean = self._constant
-
+        assert self._beta is not None and self._df_clean is not None
+        if type == "residuals":
+            type = "ue"
+        if type not in ("xb", "xbu", "u", "e", "ue"):
+            raise ValueError(f"type='{type}' not supported for FE. Use xb, xbu, u, e, ue or residuals.")
         if newdata is not None:
-            required_cols = (
-                [self.y] + self._active_x
-                if type == "residuals"
-                else self._active_x
-            )
-            df = newdata[required_cols].copy()
-            mask = df.notna().all(axis=1)
-            if not mask.all():
-                # Stata-compatible: drop missing and predict on complete cases
-                df = df[mask]
-            X = df[self._active_x].values.astype(np.float64)
-            xb = X @ self._beta + (grand_mean if self.add_constant else 0.0)
-            if type == "residuals":
-                y = df[self.y].values.astype(np.float64)
-                return y - xb
-            return xb
+            if type not in ("xb", "ue"):
+                raise NotImplementedError("FE predictions u, e and xbu require the estimation sample")
+            required = [*self._active_x, self.y] if type == "ue" else self._active_x
+            frame = newdata[required]
         else:
-            xb = self._df_clean[self._active_x].values.astype(np.float64) @ self._beta
-            xb = xb + (grand_mean if self.add_constant else 0.0)
-            if type == "xb":
-                return xb
-            else:
-                y = self._df_clean[self.y].values.astype(np.float64)
-                return y - xb
+            frame = self._df_clean
+        xb: np.ndarray = frame[self._active_x].to_numpy(dtype=float, na_value=np.nan) @ self._beta + self._constant
+        if type == "xb":
+            return xb
+        y: np.ndarray = frame[self.y].to_numpy(dtype=float, na_value=np.nan)
+        if type == "ue":
+            return np.asarray(y - xb)
+        assert self._X_w is not None and self._y_w is not None
+        error: np.ndarray = self._y_w - self._X_w @ self._beta
+        if type == "e":
+            return error
+        return np.asarray(y - error if type == "xbu" else y - xb - error)
 
     def margins(self, type: str = "dydx") -> SimpleNamespace:
         """Compute marginal effects."""
         if not self._is_fitted:
             raise ValueError("Model has not been fitted. Call fit() first.")
-        from stataflow.postestimation import margins_ame_linear, _build_margins_result
+        from stataflow.postestimation import _linear_margins
 
-        effects = margins_ame_linear(self._beta)
-        k = len(self._beta)
-        J = np.eye(k)
-        return _build_margins_result(
-            effects, J, self._cov_beta, self._coef_names, self._result.sample.nobs
-        )
+        assert self._beta is not None and self._cov_beta is not None
+        assert self._df_clean is not None and self._result is not None
+        beta = np.append(self._beta, self._constant) if self.add_constant else self._beta
+        # Stata's default margins after xtreg, fe uses z inference.
+        return _linear_margins(self._df_clean, self._coef_names, beta, self._cov_beta, None, mode=type)

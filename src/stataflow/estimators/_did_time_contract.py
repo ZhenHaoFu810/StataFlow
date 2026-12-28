@@ -6,8 +6,6 @@ valid future cohorts or skipped calendar periods that Stata accepts.
 
 from __future__ import annotations
 
-from typing import Optional
-
 import numpy as np
 import pandas as pd
 
@@ -107,7 +105,7 @@ def assert_nonempty_did_fit(
     nobs: int,
     coefficients: list,
     command: str = "did_imputation",
-    att_dict: Optional[dict] = None,
+    att_dict: dict | None = None,
     require_effects: bool = True,
 ) -> None:
     """Reject zero-information successful fits (Wave 14 Task 6 / AC3).
@@ -141,9 +139,7 @@ def assert_nonempty_did_fit(
                 finite_att = True
                 break
         if not finite_att:
-            raise ValueError(
-                f"{command}: estimation produced no finite group-time ATT values."
-            )
+            raise ValueError(f"{command}: estimation produced no finite group-time ATT values.")
         return
     if not coefficients:
         raise ValueError(
@@ -153,6 +149,5 @@ def assert_nonempty_did_fit(
     finite = [row for row in coefficients if np.isfinite(getattr(row, "beta", np.nan))]
     if not finite:
         raise ValueError(
-            f"{command}: all coefficients are non-finite. "
-            f"Check treatment-time coding (same units as time)."
+            f"{command}: all coefficients are non-finite. Check treatment-time coding (same units as time)."
         )

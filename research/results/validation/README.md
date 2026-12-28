@@ -1,19 +1,11 @@
-# Validation Evidence
+# Validation evidence
 
-This directory contains the reviewed, public record of StataFlow's Stata 17
-validation.
+The [1.5.0 report](../../../VALIDATION.md) lists live Stata 17 comparisons separately from ordinary test results, measured coverage and additional sensitivity checks.
 
-- `evidence-summary.md` provides the human-readable command, dataset, and
-  evidence overview.
-- `evidence-summary.json` provides the same evidence in machine-readable form,
-  including the frozen July 2026 StataFlow 1.2.0 release results.
+- [Release record](release-1.5.0.json) gives the command family, pytest ID, measured numerical comparisons, maximum relative error and field of each case. It includes source fingerprints, community ado versions and file digests, and the tested Python environments.
+- [Benchmark data](benchmark-1.5.0.json) contains every timed run, traced peak allocations and named coefficients and standard errors on seeded inputs. See the [protocol and timing ranges](../../../docs/validation/performance-1.5.0.md).
+- [Reproduction instructions](../../../docs/validation/reproducible-validation.md) explain the strict runner, reference precision and additional checks outside the scalar counts.
 
-The July 2026 release included ten reproducible public comparison cases.
-StataFlow 1.4.0 includes 20 cases covering all 14 estimation commands. They
-generate deterministic synthetic data and compare Stata 17 and Python results,
-including coefficients, standard errors and scenario-specific fields. Running
-them requires a licensed Stata 17 installation and the community commands used
-by the chosen cases. [Reproduction steps](../../../docs/validation/reproducible-validation.md)
+The [July 2026 summary](evidence-summary.md) and [matching JSON](evidence-summary.json) preserve the frozen StataFlow 1.2.0 results. The public comparison suite at the time contained ten cases. Version 1.4.0 contained 20. The inventories differ across releases and should be read separately.
 
-The larger development-time validation archive is intentionally not published.
-Only reviewed aggregate results and reproducible public cases are included.
+Generated XML, local runner JSON and unfiltered Stata logs remain outside the public record. They may contain machine paths or license information.

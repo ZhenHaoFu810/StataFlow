@@ -30,12 +30,27 @@ result = regress(data, y="wage", x=["experience"], vce="robust")
 result.display()
 ```
 
-## Upgrading from 1.3.1
+Inspect the original estimation rows, compute average effects and serialize a result for downstream use.
 
-In 1.4.0, `did_imputation` requires 30 effective treated observations per
-effect by default, including when all observations have equal weight. Pass
-`minn=0` to disable this filter for small groups. Corrected standard errors and
-covariances apply at every threshold. [Migration notes](https://github.com/ZhenHaoFu810/StataFlow/blob/main/CHANGELOG.md#140---2026-12-02)
+```python
+print(data.loc[result.sample.sample_mask])
+print(result.margins().params)
+payload = result.to_json()
+```
+
+## Upgrading from 1.4.0
+
+Version 1.5.0 corrects sample selection for categorical variables, panel inference, IV diagnostics, treatment-effect aggregation and RD bandwidths. Refit affected analyses. Match coefficient names when comparing results, especially in IV models. Supported fitted results now expose predictions and marginal effects directly. [Migration notes](https://github.com/ZhenHaoFu810/StataFlow/blob/v1.5.0/CHANGELOG.md#150---2026-12-28)
+
+For weighted `did_imputation`, the default now estimates a pooled effect. Specify `allhorizons=True` to estimate effects by period. [Weight and grouping rules](https://github.com/ZhenHaoFu810/StataFlow/blob/v1.5.0/docs/adr/ADR-0010-did-imputation-targets.md)
+
+The runtime dependencies are NumPy, pandas and SciPy. With NumPy 2, use a compatible pandas build such as 2.3.3. [Installation troubleshooting](https://github.com/ZhenHaoFu810/StataFlow/blob/v1.5.0/docs/release/known-issues.md#installing-in-an-existing-environment)
+
+Estimation runs without Stata. To reproduce the comparisons, use the [matching source checkout](https://github.com/ZhenHaoFu810/StataFlow/tree/v1.5.0) with its test data, Stata 17 and the required community packages.
+
+## Validation
+
+The 1.5.0 release passed 1,220 ordinary tests and 122 live Stata 17 cases. The [versioned validation report](https://github.com/ZhenHaoFu810/StataFlow/blob/v1.5.0/VALIDATION.md) lists the fields tested, the settings used to evaluate small tail probabilities and additional comparisons outside the target tolerance. [Benchmarks](https://github.com/ZhenHaoFu810/StataFlow/blob/v1.5.0/docs/validation/performance-1.5.0.md) include timing ranges and changes in peak memory allocations.
 
 ## Documentation
 

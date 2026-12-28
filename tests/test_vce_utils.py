@@ -14,15 +14,17 @@ from stataflow.estimators._vce_utils import (
 def test_detect_collinear_columns_keeps_late_independent_column_when_wide():
     """Wide designs should keep later columns if they add rank."""
     eye = np.eye(5)
-    X = np.column_stack([
-        eye[:, 0],
-        eye[:, 1],
-        eye[:, 2],
-        eye[:, 3],
-        eye[:, 0] + eye[:, 1],
-        eye[:, 4],
-        eye[:, 2] + eye[:, 3],
-    ])
+    X = np.column_stack(
+        [
+            eye[:, 0],
+            eye[:, 1],
+            eye[:, 2],
+            eye[:, 3],
+            eye[:, 0] + eye[:, 1],
+            eye[:, 4],
+            eye[:, 2] + eye[:, 3],
+        ]
+    )
     names = [f"x{i}" for i in range(X.shape[1])]
 
     X_indep, dropped, kept = detect_collinear_columns(X, names)
@@ -39,9 +41,7 @@ def test_detect_collinear_columns_uses_scale_aware_pivoting():
     x2 = (x1 + rng.normal(scale=1e-7, size=50)) * 1e6
     X = np.column_stack([x1, x2, np.ones(50)])
 
-    X_indep, dropped, kept = detect_collinear_columns(
-        X, ["x1", "x2", "_cons"]
-    )
+    X_indep, dropped, kept = detect_collinear_columns(X, ["x1", "x2", "_cons"])
 
     assert kept == [1, 2]
     assert dropped == ["x1"]
@@ -55,9 +55,7 @@ def test_detect_collinear_columns_preserves_constant_across_extreme_scales():
     x2 = (x1 + rng.normal(scale=1e-7, size=250)) * 1e6
     X = np.column_stack([x1, x2, np.ones(250)])
 
-    X_indep, dropped, kept = detect_collinear_columns(
-        X, ["x1", "x2", "_cons"]
-    )
+    X_indep, dropped, kept = detect_collinear_columns(X, ["x1", "x2", "_cons"])
 
     assert kept == [1, 2]
     assert dropped == ["x1"]
@@ -66,11 +64,13 @@ def test_detect_collinear_columns_preserves_constant_across_extreme_scales():
 
 def test_fix_psd_reghdfe_without_constant_does_not_treat_last_slope_as_constant():
     """No-constant reported VCE should apply a generic PSD fix to all slopes."""
-    mat = np.array([
-        [1.0, 0.0, 1.4],
-        [0.0, 1.0, 0.0],
-        [1.4, 0.0, 1.0],
-    ])
+    mat = np.array(
+        [
+            [1.0, 0.0, 1.4],
+            [0.0, 1.0, 0.0],
+            [1.4, 0.0, 1.0],
+        ]
+    )
 
     fixed = fix_psd_reghdfe(mat, constant_index=None)
 
@@ -81,11 +81,13 @@ def test_fix_psd_reghdfe_without_constant_does_not_treat_last_slope_as_constant(
 
 def test_fix_psd_reghdfe_restores_slope_block_after_full_matrix_fix():
     """Reghdfe fixes the full VCE, then restores the slope block."""
-    mat = np.array([
-        [1.0, 0.0, 1.4],
-        [0.0, 1.0, 0.0],
-        [1.4, 0.0, 1.0],
-    ])
+    mat = np.array(
+        [
+            [1.0, 0.0, 1.4],
+            [0.0, 1.0, 0.0],
+            [1.4, 0.0, 1.0],
+        ]
+    )
 
     fixed = fix_psd_reghdfe(mat.copy(), constant_index=2)
 
@@ -96,11 +98,13 @@ def test_fix_psd_reghdfe_restores_slope_block_after_full_matrix_fix():
 
 def test_fix_psd_reghdfe_preserves_slope_block_when_constant_variance_is_negative():
     """A negative _cons variance is corrected without changing valid slopes."""
-    mat = np.array([
-        [0.01500439, -0.00227936, -0.00201321],
-        [-0.00227936, 0.00781007, 0.00166196],
-        [-0.00201321, 0.00166196, -0.00560264],
-    ])
+    mat = np.array(
+        [
+            [0.01500439, -0.00227936, -0.00201321],
+            [-0.00227936, 0.00781007, 0.00166196],
+            [-0.00201321, 0.00166196, -0.00560264],
+        ]
+    )
 
     fixed = fix_psd_reghdfe(mat.copy(), constant_index=2)
 
@@ -110,11 +114,13 @@ def test_fix_psd_reghdfe_preserves_slope_block_when_constant_variance_is_negativ
 
 def test_fix_psd_reghdfe_applies_fix_on_standardized_scale():
     """PSD correction must occur before coefficients are returned to original units."""
-    mat = np.array([
-        [1.0, 0.0, 1.4],
-        [0.0, 1.0, 0.0],
-        [1.4, 0.0, 1.0],
-    ])
+    mat = np.array(
+        [
+            [1.0, 0.0, 1.4],
+            [0.0, 1.0, 0.0],
+            [1.4, 0.0, 1.0],
+        ]
+    )
     scales = np.array([2.0, 0.5, 4.0])
 
     fixed = fix_psd_reghdfe(mat, constant_index=2, coefficient_scales=scales)
@@ -127,10 +133,12 @@ def test_fix_psd_reghdfe_applies_fix_on_standardized_scale():
 
 def test_fix_psd_reghdfe_standardizes_models_without_constant():
     """No-constant models still require PSD correction on standardized inputs."""
-    mat = np.array([
-        [1.0, 1.4],
-        [1.4, 1.0],
-    ])
+    mat = np.array(
+        [
+            [1.0, 1.4],
+            [1.4, 1.0],
+        ]
+    )
     scales = np.array([3.0, 0.5])
 
     fixed = fix_psd_reghdfe(
@@ -157,14 +165,14 @@ def test_multiway_cluster_interaction_avoids_separator_collision():
     # cluster1 has 'a__b', cluster2 has 'c'
     # Another row has 'a' in cluster1 and 'b__c' in cluster2
     # Old string-based interaction would produce 'a__b__c' for both
-    c1 = np.array(['a__b'] * 50 + ['a'] * 50)
-    c2 = np.array(['c'] * 50 + ['b__c'] * 50)
+    c1 = np.array(["a__b"] * 50 + ["a"] * 50)
+    c2 = np.array(["c"] * 50 + ["b__c"] * 50)
 
     # Build interaction the same way compute_multiway_cluster_vce does
     seen = {}
     interaction = np.empty(len(c1), dtype=int)
     idx = 0
-    for i, (a, b) in enumerate(zip(c1, c2)):
+    for i, (a, b) in enumerate(zip(c1, c2, strict=True)):
         key = (a, b)
         if key not in seen:
             seen[key] = idx
@@ -176,35 +184,35 @@ def test_multiway_cluster_interaction_avoids_separator_collision():
     assert G == 2, f"Expected 2 interaction clusters, got {G}"
 
     # Old string approach would have produced 'a__b__c' for both pairs
-    old_interaction = np.array([f"{a}__{b}" for a, b in zip(c1, c2)])
+    old_interaction = np.array([f"{a}__{b}" for a, b in zip(c1, c2, strict=True)])
     old_meat, old_G = compute_cluster_meat(X, residuals, old_interaction)
     # This demonstrates the bug: old approach sees only 1 cluster
     assert old_G == 1, f"Old approach should show 1 merged cluster, got {old_G}"
 
 
-def test_multiway_cluster_vce_falls_back_when_one_dimension_has_too_few_clusters():
-    """Two-way cluster should fall back to the richer one-way dimension when G<3."""
-    X = np.array([
-        [1.0, 0.0],
-        [1.0, 1.0],
-        [1.0, 2.0],
-        [1.0, 3.0],
-        [1.0, 4.0],
-        [1.0, 5.0],
-    ])
+def test_multiway_cluster_keeps_both_dimensions_with_two_clusters():
+    """The IV-specific fallback must not change the requested reghdfe covariance."""
+    X = np.array(
+        [
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [1.0, 2.0],
+            [1.0, 3.0],
+            [1.0, 4.0],
+            [1.0, 5.0],
+        ]
+    )
     residuals = np.array([1.0, -1.0, 0.5, -0.5, 0.75, -0.75])
     M_inv = np.linalg.inv(X.T @ X)
     c1 = np.array([0, 0, 1, 1, 2, 2])
-    c2 = np.array([0, 0, 0, 1, 1, 1])  # only 2 clusters -> fallback
+    c2 = np.array([0, 0, 0, 1, 1, 1])
 
-    cov_2way, cluster_count = compute_multiway_cluster_vce(
-        X, residuals, M_inv, [c1, c2], k_eff=2, n=len(residuals)
-    )
-    meat_1way, cluster_count_1way = compute_cluster_meat(X, residuals, c1)
+    cov_2way, cluster_count = compute_multiway_cluster_vce(X, residuals, M_inv, [c1, c2], k_eff=2, n=len(residuals))
+    meat_1, _ = compute_cluster_meat(X, residuals, c1)
+    meat_2, _ = compute_cluster_meat(X, residuals, c2)
+    meat_12, _ = compute_cluster_meat(X, residuals, 10 * c1 + c2)
     n_adj = (len(residuals) - 1) / (len(residuals) - 2)
-    g_adj = cluster_count_1way / (cluster_count_1way - 1)
-    cov_1way = n_adj * g_adj * M_inv @ meat_1way @ M_inv
+    expected = n_adj * 2 * M_inv @ (meat_1 + meat_2 - meat_12) @ M_inv
 
-    assert cluster_count == 3
-    assert cluster_count_1way == 3
-    assert np.allclose(cov_2way, cov_1way)
+    assert cluster_count == 2
+    np.testing.assert_allclose(cov_2way, expected, atol=1e-14)

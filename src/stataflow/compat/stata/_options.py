@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import TypeVar
 
-
 _Cluster = TypeVar("_Cluster", bound=str | list[str] | None)
 
 
 def reject_unsupported_options(
-    command: str, options: dict[str, object], known: tuple[str, ...] = (),
+    command: str,
+    options: dict[str, object],
+    known: tuple[str, ...] = (),
 ) -> None:
     """Reject unimplemented Stata options and identify misspellings at the call site."""
     for name in known:
@@ -20,7 +21,9 @@ def reject_unsupported_options(
 
 
 def parse_cluster_vce(
-    command: str, vce: str, cluster: _Cluster,
+    command: str,
+    vce: str,
+    cluster: _Cluster,
 ) -> tuple[str, str | _Cluster]:
     """Resolve an inline cluster declaration before the wrapper screens the sample."""
     if vce is None or not vce.startswith("cluster "):
