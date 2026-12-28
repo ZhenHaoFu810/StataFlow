@@ -9,14 +9,14 @@ import pandas as pd
 import pytest
 
 from stataflow.results.result import (
-    ResultSchema,
-    ModelInfo,
-    SampleInfo,
-    FitInfo,
     CoefficientRow,
-    VarianceInfo,
     DiagnosticsInfo,
+    FitInfo,
+    ModelInfo,
     ProvenanceInfo,
+    ResultSchema,
+    SampleInfo,
+    VarianceInfo,
 )
 
 
@@ -30,6 +30,45 @@ def test_result_schema_defaults():
     assert result.variance is not None
     assert result.diagnostics is not None
     assert result.provenance is not None
+
+
+def test_json_handles_missing_inference_and_numpy_scalars():
+    """Emit JSON null for missing values and preserve numeric inference on import."""
+    result = ResultSchema()
+    result.model.family_metadata = {"x": np.int64(42), "ok": np.bool_(True), "array": np.array([1.2, np.nan])}
+    result.sample = SampleInfo(nobs=1, n_input_rows=1, sample_mask=[np.bool_(True)])
+    result.fit.f_stat = np.inf
+    result.coefficients = [CoefficientRow(name="x", beta=1.0, std_err=np.nan, p_value=np.nan)]
+    result.variance = VarianceInfo(row_names=["x"], values=[[np.float64(0.0)]])
+    payload = result.to_json()
+    parsed = json.loads(payload, parse_constant=lambda s: pytest.fail(f"invalid JSON number {s}"))
+    assert parsed["model"]["family_metadata"] == {"x": 42, "ok": True, "array": [1.2, None]}
+    assert parsed["fit"]["f_stat"] is None
+    assert parsed["coefficients"][0]["std_err"] is None
+    restored = ResultSchema.from_json(payload)
+    assert np.isnan(restored.coefficients[0].std_err)
+    assert restored.to_json() == payload
+    assert "x" in restored.summary()
+
+
+@pytest.mark.parametrize("mask", [[1, 0], [2, -1], ["true", "false"], [[True], [False]], np.array([[True], [False]])])
+def test_sample_masks_require_actual_booleans(mask):
+    with pytest.raises(ValueError, match="boolean"):
+        ResultSchema(sample=SampleInfo(nobs=1, n_input_rows=2, sample_mask=mask)).validate()
+
+
+def test_duplicate_reported_terms_are_rejected():
+    result = ResultSchema(
+        coefficients=[CoefficientRow(name="x"), CoefficientRow(name="x")],
+        variance=VarianceInfo(row_names=["x", "x"], values=[[1, 0], [0, 1]]),
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        result.validate()
+
+
+def test_saved_result_cannot_recompute_margins():
+    with pytest.raises(ValueError, match="available"):
+        ResultSchema.from_json(ResultSchema().to_json()).margins()
 
 
 def test_result_schema_to_dict():
@@ -48,7 +87,7 @@ def test_result_schema_to_dict():
     result.provenance = ProvenanceInfo(source="python", stata_version_target="17")
 
     d = result.to_dict()
-    
+
     assert d["model"]["command"] == "regress"
     assert d["sample"]["nobs"] == 100
     assert d["fit"]["r2"] == 0.5
@@ -105,10 +144,10 @@ def test_result_schema_round_trip():
 
     # Serialize
     d = original.to_dict()
-    
+
     # Deserialize
     restored = ResultSchema.from_dict(d)
-    
+
     # Verify
     assert restored.model.command == original.model.command
     assert restored.model.vcetype == original.model.vcetype
@@ -270,11 +309,10 @@ def test_result_schema_validate():
         ),
     ]
 
-    for label, mutate in cases:
+    for _label, mutate in cases:
         invalid = mutate(base)
         with pytest.raises(ValueError):
             ResultSchema.from_dict(invalid)
-
 
 
 def test_result_dictionary_is_an_independent_snapshot():
@@ -291,11 +329,14 @@ def test_result_dictionary_is_an_independent_snapshot():
     assert result.variance.row_names == ["a", "b"]
 
 
-@pytest.mark.parametrize("invalid", [
-    {"variance": {"row_names": ["a", "b"], "values": []}},
-    {"coefficients": [], "variance": {"row_names": ["ghost"], "values": []}},
-    {"sample": {"nobs": 3, "n_input_rows": 0, "sample_mask": []}},
-])
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"variance": {"row_names": ["a", "b"], "values": []}},
+        {"coefficients": [], "variance": {"row_names": ["ghost"], "values": []}},
+        {"sample": {"nobs": 3, "n_input_rows": 0, "sample_mask": []}},
+    ],
+)
 def test_deserialization_rejects_inconsistent_empty_sections(invalid):
     """An empty matrix or mask must agree with its declared dimensions."""
     with pytest.raises(ValueError):
@@ -313,28 +354,30 @@ def _capture_display(obj) -> str:
 def test_cross_command_display_has_coef_header():
     """Complete display() text of regress, reghdfe, logit, and csdid shares the
     coefficient-table header (ADR-0005)."""
-    from stataflow.compat.stata import csdid, logit, regress, reghdfe
+    from stataflow.compat.stata import csdid, logit, reghdfe, regress
 
     rng = np.random.default_rng(42)
     n = 200
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+        }
+    )
     df["y"] = df["y"] + 0.5 * df["x1"] - 0.3 * df["x2"]
 
     texts = {"regress": _capture_display(regress(df, y="y", x=["x1", "x2"]))}
 
-    panel = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "x1": rng.normal(size=n),
-        "unit_id": np.repeat(np.arange(40), 5),
-        "period": np.tile(np.arange(5), 40),
-    })
-    texts["reghdfe"] = _capture_display(
-        reghdfe(panel, y="y", x=["x1"], absorb=["unit_id", "period"])
+    panel = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "x1": rng.normal(size=n),
+            "unit_id": np.repeat(np.arange(40), 5),
+            "period": np.tile(np.arange(5), 40),
+        }
     )
+    texts["reghdfe"] = _capture_display(reghdfe(panel, y="y", x=["x1"], absorb=["unit_id", "period"]))
 
     binary = df.copy()
     binary["y_bin"] = (binary["y"] > 0).astype(float)
@@ -346,12 +389,14 @@ def test_cross_command_display_has_coef_header():
     first_treat = np.repeat(rng.choice([0, 2, 3], size=n_units), n_periods)
     treat = (times >= first_treat).astype(float)
     treat[first_treat == 0] = 0
-    did = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods),
-        "first_treat": first_treat,
-    })
+    did = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods),
+            "first_treat": first_treat,
+        }
+    )
     texts["csdid"] = _capture_display(csdid(did, y="y", id="id", time="time", first_treat="first_treat"))
 
     for label, text in texts.items():

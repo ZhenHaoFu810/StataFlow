@@ -1,6 +1,6 @@
 # StataFlow
 
-**Stata-aligned econometrics for Python, with field-level validation across the documented support surface.**
+**Estimate models in Python with familiar Stata commands. Inspect the sample, covariance and uncertainty behind each result.**
 
 [简体中文](README.zh-CN.md)
 
@@ -18,19 +18,14 @@
 
 StataFlow lets researchers fit models in Python with familiar Stata commands and inspect coefficients, standard errors, and the rows used for estimation. Its 14 estimation commands are checked against Stata 17 on documented combinations of options using synthetic and public datasets.
 
-## Features
+## What changed in 1.5.0
 
-- **14 estimation commands in Python**: `regress`, `xtreg_fe`, `areg`, `reghdfe`, `ivregress_2sls`, `ivreghdfe`, `logit`, `probit`, `poisson`, `ppmlhdfe`, `did_imputation`, `eventstudyinteract`, `csdid`, and `rdrobust`. The exported `rdplot` companion is a helper and is not counted as an estimation command.
-- **Two API layers**: a Stata-compatible command layer (`stataflow.compat.stata`) and a Python-native estimator layer (`stataflow.estimators`).
-- **Command-aware Stata-style output**: `result.display()` prints a complete,
-  adaptive result table with the statistics and diagnostics relevant to each
-  command; notebooks receive the same content as escaped HTML.
-- **High-dimensional fixed effects**: MAP absorption for large FE designs, multi-FE workflows, singleton handling, individual slopes, and cluster-aware VCE paths.
-- **Instrumental variables**: 2SLS, GMM2S, LIML, Fuller/k-class, first-stage diagnostics, weak-instrument tests, and overidentification tests.
-- **Binary, count, and PPML models**: Logit, Probit, Poisson, and PPML-HDFE with robust and clustered covariance estimators.
-- **Causal inference**: BJS DID imputation, Sun-Abraham event-study interactions, Callaway-Sant'Anna DID, and sharp/fuzzy regression discontinuity.
-- **Stata-compatible syntax subsets**: factor variables, command-specific analytic-weight support, multiple fixed effects, common VCE choices, and hard rejection of unsupported parameters.
-- **Validation-first development**: public commands have field-level Stata validation across the documented support surface.
+Refit earlier analyses that use missing categorical variables, grouped slopes, clustered inference, instrumental variables, DID or RD bandwidth selection. Corrections can change which observations enter the fit, coefficient signs and statistical significance. [Migration notes](CHANGELOG.md#150---2026-12-28) · [Statistical decisions](docs/adr/ADR-0009-estimation-and-results.md)
+
+- Inspect original sample positions, labeled coefficient rows, full covariance matrices and model-specific diagnostics.
+- Fit large categorical fixed-effect models with weighted alternating projections. [Compare ten workloads with 1.4.0](docs/validation/performance-1.5.0.md).
+- Ask a supported fitted result for predictions or marginal effects. Missing numerical inference is exported as JSON null.
+- Reproduce field comparisons on seeded designs and public datasets. Check [known limits](docs/release/known-issues.md) for numerical differences and unsupported options.
 
 ## Installation
 
@@ -40,13 +35,17 @@ StataFlow requires Python 3.10 or later. Models run in Python without a Stata li
 python -m pip install StataFlow
 ```
 
-To run the examples and tests for 1.4.0, install the 1.4.0 source checkout from the directory containing `pyproject.toml`.
+The runtime dependencies are NumPy, pandas and SciPy. In an existing environment with NumPy 2, use a compatible pandas build such as 2.3.3. See [installation troubleshooting](docs/release/known-issues.md#installing-in-an-existing-environment).
+
+For the complete examples and validation data, clone the matching release tag and install from the directory containing `pyproject.toml`.
 
 ```bash
 python -m pip install -e ".[dev]"
 ```
 
-**Upgrading from 1.3.1.** In 1.4.0, `did_imputation` requires 30 effective treated observations per effect by default. With equal weights this is the number of imputable treated observations. With unequal weights a few large weights can reduce the effective sample below 30 even when there are more than 30 rows. Set `minn=0` to disable this filter or specify a positive integer to set your own minimum. Updated standard errors and covariances still apply. PPML sample selection and BJS intervals with unit-specific slopes have also changed. [1.4.0 changes](CHANGELOG.md#140---2026-12-02) · [Effective-sample rule](docs/adr/ADR-0007-did-imputation-effective-sample.md)
+**Weighted DID migration.** `did_imputation` now pools treatment weights across dates by default. For separate event-time effects pass `allhorizons=True` and read the `tau0`, `tau1` and later rows. [Weight and grouping rules](docs/adr/ADR-0010-did-imputation-targets.md)
+
+For users upgrading from 1.3.1 or earlier, `did_imputation` has required 30 effective treated observations per effect by default since 1.4.0. Review the [effective sample rule](docs/adr/ADR-0007-did-imputation-effective-sample.md) before changing `minn`.
 
 ## Quick Start
 
@@ -87,6 +86,11 @@ result.display(detail="compact")        # Header, coefficients, core fit
 result.display(show_ci=False)           # Hide confidence intervals
 text = result.summary(width=100)        # Return the same table as text
 html = result.to_html()                 # Escaped HTML for reports/notebooks
+used = df.loc[result.sample.sample_mask]
+fitted = result.predict()
+effects = result.margins()
+print(effects.params, effects.bse)
+payload = result.to_json()
 ```
 
 ## Supported Models
@@ -104,35 +108,17 @@ See the [Command Support Matrix](docs/command-support-matrix/README.md) and [Kno
 
 ## Validation
 
-The 1.4.0 checks on 2026-12-02 passed **559/559** ordinary tests and **20/20** live Stata 17 cases across all 14 estimation commands. All nine examples ran on Windows with Python 3.11.7. The validation report also records how Stata solver settings affect near-zero interval endpoints on EZUNEM. [Validation methods, precision limits and reproduction steps](VALIDATION.md)
+Version 1.5.0 passed 1,220 ordinary tests and 122 live Stata 17 cases. The live run recorded 71,422 comparisons of numerical values. The largest relative error in this set was `9.456e-7`. In the EZUNEM example, sorting the cities in the opposite order now leaves the CSDID estimate and its standard error unchanged.
 
-The table below preserves the July 2026 release snapshot of coefficient and standard-error comparisons.
-
-Relative deviation is `|Python - Stata| / max(|Stata|, 1e-15)`.
-
-| Family | Covered commands | Stata 17 comparisons | Max coefficient deviation | Max SE deviation |
-|---|---|---:|---:|---:|
-| Linear / FE | `regress`, `areg`, `xtreg_fe`, `reghdfe` | 18/18 | 2.48e-7 | 2.25e-7 |
-| IV | `ivregress_2sls`, `ivreghdfe` | 5/5 | 1.16e-8 | 3.74e-8 |
-| Binary / count | `logit`, `probit`, `poisson`, `ppmlhdfe` | 12/12 | 1.33e-7 | 8.42e-8 |
-| DID | `did_imputation`, `csdid`, `eventstudyinteract` | 2/2 + 1 functional check | 8.13e-8 | 5.13e-8 |
-| RD | `rdrobust` | 3/3 | 9.23e-8 | 2.96e-8 |
-| **Total** | **14 public estimation commands** | **40/40** | **2.48e-7** | **2.25e-7** |
-
-The July 2026 release recorded `856 passed, 12 skipped` in local Stata checks
-and `10/10` in the public suite. The historical values above are stored in
-[`evidence-summary.json`](research/results/validation/evidence-summary.json).
-The maxima above apply only to the July 2026 release snapshot. Documented
-numerical differences and paths outside this aggregate scope are listed in
-[Known Issues](docs/release/known-issues.md).
+The [1.5.0 validation report](VALIDATION.md) lists the ordinary tests, live Stata 17 comparisons and reproducible settings. It also records precision limits for near-zero DID quantities. A single comparison case can check several fits, individual sample flags and an entire covariance matrix. Results apply to the data, commands and options named in each case.
 
 ## Documentation
 
 - [User Guide](docs/USER_GUIDE.md) ([中文](docs/USER_GUIDE.zh-CN.md))
 - [Cookbook](docs/cookbook.md) ([中文](docs/cookbook.zh-CN.md))
 - [Examples](examples/) — nine deterministic demo scripts covering all 14 public commands; no network or local Stata required
-- [Validation Evidence (JSON)](research/results/validation/evidence-summary.json)
-- [Validation Evidence (readable)](research/results/validation/evidence-summary.md)
+- [Release validation (JSON)](research/results/validation/release-1.5.0.json) · [Reproduction instructions](docs/validation/reproducible-validation.md)
+- [How to cite this version](CITATION.cff). Cite the underlying method and source datasets as well.
 - [Changelog](CHANGELOG.md)
 
 ## Running Tests
@@ -142,7 +128,7 @@ numerical differences and paths outside this aggregate scope are listed in
 python -m pytest tests/ -v --ignore=tests/stata_validation
 
 # Reproducible Stata validation cases (require local Stata 17)
-python -m pytest tests/stata_validation/ -v -s
+python scripts/validation/run_validation_all.py --strict
 ```
 
 ## Community

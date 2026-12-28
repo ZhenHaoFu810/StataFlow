@@ -1,296 +1,228 @@
 # StataFlow 用户手册
 
-[English](./USER_GUIDE.md)
+[English](./USER_GUIDE.md) · [实用示例](./cookbook.zh-CN.md) · [命令支持矩阵](./command-support-matrix/README.md)
 
-## 1. 什么是 StataFlow？
+StataFlow 使用 pandas 数据框估计计量模型。可以从 `regress` 或 `logit` 开始。
+返回结果包含估计样本、系数表和协方差矩阵。对支持预测和边际效应的模型，
+可以直接调用结果对象的方法。
 
-StataFlow（`stataflow`）是一个 Python 计量经济学工具包，目标是高精度复现 **Stata 17** 的估计结果。它面向希望用 Python 做计量分析的科研人员、数据分析师和经济学者。
+## 安装
 
-StataFlow 提供**两层使用方式**：
-
-- **`stataflow.compat.stata`** — Stata 风格命令函数（`regress()`、`reghdfe()`、`logit()` 等）。推荐大多数用户使用，语法与 Stata 高度相似。
-- **`stataflow`（核心 estimator）** — Python 原生 estimator 类（`OLS`、`Logit`、`PPMLHDFE` 等）。面向需要编程式控制、后估计分析及与 Python 数据管道集成的进阶用户。
-
-每个对外命令都通过 **Stata 17 对照**验证：在相同的合成数据和真实数据集上分别运行 Stata 17 和 Python，对系数、标准误、t 统计量和拟合统计量进行字段级比对。
-
-## 2. 安装
-
-**环境要求：** Python 3.10+、NumPy、pandas、SciPy、scikit-learn、PyYAML。
+使用 Python 3.10 或更新版本。安装时会自动引入 NumPy、pandas 和 SciPy。
+只有复现本地对照测试时才需要 Stata 17。
 
 ```bash
-pip install StataFlow
+python -m pip install StataFlow
+python -m pip show StataFlow
 ```
 
-从源码安装（开发者）：
+若要以可编辑模式安装开发环境，在[仓库](https://github.com/ZhenHaoFu810/StataFlow)
+根目录运行 `python -m pip install -e ".[dev]"`。
 
-```bash
-git clone https://github.com/ZhenHaoFu810/StataFlow.git
-cd StataFlow
-pip install -e .
-```
+## 拟合模型并检查样本
 
-**验证安装：**
+本手册中的每个 Python 代码块均可单独运行。下面用工资方程估计两组劳动者各自的
+工作经验回报率。其中一行工资缺失。用样本掩码取回估计行时，须保持原始行序。
 
 ```python
-import stataflow
-print(stataflow.__version__)
-```
-
-> 仅当需要本地运行可复现验证用例时才需安装 Stata 17。包本身在正常使用中不依赖 Stata。
-
-## 3. 核心概念：从 Stata 到 Python
-
-### 3.1 DataFrame 替代 Stata 的内存数据
-
-Stata 中数据 `use` 后就放在内存里，Python 中放在 `pd.DataFrame` 中：
-
-```python
-import pandas as pd
-
-df = pd.read_stata("mydata.dta")  # 读取 Stata 数据
-df = pd.read_csv("mydata.csv")    # 读取 CSV
-
-df.head(10)      # 查看前 10 行（类似 browse）
-df.describe()    # 描述统计（类似 summarize）
-```
-
-### 3.2 命令参数对比
-
-| Stata 语法 | StataFlow (Python) | 说明 |
-|---|---|---|
-| `reg y x1 x2` | `regress(df, y="y", x=["x1", "x2"])` | `x` 必须是列表 |
-| `reg y x1 x2, robust` | `regress(df, y="y", x=["x1", "x2"], vce="robust")` | |
-| `reg y x1 x2, cluster(id)` | `regress(df, y="y", x=["x1", "x2"], vce="cluster", cluster="id")` | |
-| `absorb(firm year)` | `absorb="firm year"` 或 `absorb=["firm", "year"]` | 两种形式均可 |
-| `i.group##c.x` | `x=["i.group##c.x"]` | 因子语法支持 |
-| `[aw=w]` | `aweight="w"` | 仅在明确列出 `aweight` 的命令中可用 |
-
-### 3.3 读取结果
-
-大多数 Stata 兼容估计 wrapper 返回 `ResultSchema` 对象。`csdid()` 是例外：
-它返回拟合好的 `CSDID` 模型，并通过 `.result`、`.summary()` 和 `.display()`
-提供默认 event aggregation。查看 `ResultSchema` 结果的最简单方式是：
-
-```python
-result = regress(df, y="wage", x=["edu", "exper"], vce="robust")
-
-# 一键输出命令感知的完整结果表，默认含 95% 置信区间
-result.display()
-
-# 精简输出或隐藏置信区间
-result.display(detail="compact")
-result.display(show_ci=False)
-
-# 获取纯文本或 HTML
-text = result.summary(width=100)
-html = result.to_html()
-```
-
-区间标题沿用估计时的置信水平。例如，`regress(df, y="wage", x=["edu"], level=90)` 在文本和 HTML 表中均显示 90%。`result.to_dict()` 可导出一份独立编辑的快照，`result.to_json()` 可用于存档。用 `ResultSchema.from_json(...)` 读回时会恢复报告数值及置信水平。旧档案若缺少水平记录，表中仍显示原有上下界，并以“置信区间”作为标题。
-
-程序化访问：
-
-```python
-for c in result.coefficients:
-    print(f"{c.name}: b={c.beta:.6f}, se={c.std_err:.6f}, t={c.t_stat:.2f}, p={c.p_value:.3f}")
-
-print(f"R2 = {result.fit.r2:.4f}")
-print(f"F({int(result.fit.df_model)}, {int(result.fit.df_resid)}) = {result.fit.f_stat:.2f}")
-print(f"N = {result.sample.nobs}")
-
-# 在 Jupyter/IPython 中，直接输入变量名
-result  # 调用 __repr__ → 显示回归表
-```
-
-## 4. 你的第一个模型（5 分钟）
-
-```python
-import pandas as pd
 import numpy as np
-from stataflow.compat.stata import regress
+import pandas as pd
+from stataflow import regress
 
-# 1. 构造数据
 rng = np.random.default_rng(42)
-df = pd.DataFrame({
-    "wage": 5 + 1.5 * rng.normal(0, 1, 500) + rng.normal(0, 0.5, 500),
-    "edu": rng.normal(12, 3, 500),
-    "exper": rng.normal(10, 5, 500),
-    "state": rng.choice(["CA", "TX", "NY", "FL"], 500),
-})
+years = rng.uniform(0, 20, 240)
+group = rng.integers(0, 2, 240)
+wage = 12 + 2 * group + (0.5 + 0.25 * group) * years + rng.normal(size=240)
+df = pd.DataFrame({"wage": wage, "years": years, "group": group})
+df.loc[7, "wage"] = np.nan
 
-# 2. 简单 OLS（缺失值自动处理）
-result = regress(df, y="wage", x=["edu", "exper"])
-
-# 3. 稳健标准误
-result_r = regress(df, y="wage", x=["edu", "exper"], vce="robust")
-
-# 4. 聚类标准误
-result_c = regress(df, y="wage", x=["edu", "exper"],
-                    vce="cluster", cluster="state")
-
-# 5. 导出为 pandas DataFrame
-coef_df = pd.DataFrame([
-    {"var": c.name, "beta": c.beta, "se": c.std_err,
-     "t": c.t_stat, "p": c.p_value}
-    for c in result_r.coefficients
-])
-coef_df.to_csv("results.csv", index=False)
+fit = regress(df, y="wage", x=["i.group##c.years"], vce="robust", level=90)
+fit.display(detail="compact")
+mask = np.asarray(fit.sample.sample_mask)
+assert mask.sum() == fit.sample.nobs == 239
+used = df.loc[mask].copy()
+used["fitted"] = fit.predict()
+used["residual"] = fit.predict("residuals")
+np.testing.assert_allclose(used["fitted"] + used["residual"], used["wage"])
+print(used.head())
+print(fit.diagnostics.warnings)
 ```
 
-## 5. 命令选择指南
+`years` 是第 0 组的斜率，加上 `1.group#c.years` 的系数即可得到第 1 组的斜率。
+`predict()` 默认返回入样行的线性预测值（`"xb"`）。若想保留全部原始行，
+可用 `df.loc[mask, "fitted"] = fit.predict()` 写回预测值。
 
-| 想做... | 使用命令 | 状态 |
+换用自己的数据时，可用 `pd.read_csv("wages.csv")` 或
+`pd.read_stata("wages.dta", convert_categoricals=False)` 读取文件。
+保留 Stata 的原始数值编码，才能准确指定 `ib2.region` 这样的参照组。
+即使只有一个解释变量，也写成 `x=["years"]`。断点回归 `rdrobust` 的驱动变量
+则用一个字符串指定。
+
+## 选择命令
+
+下表的估计函数都可以从 `stataflow` 或 `stataflow.compat.stata` 导入。
+点击命令名可查阅参数、返回字段、验证用例和限制。
+
+| 分析目标 | 命令 | 关键输入 |
 |---|---|---|
-| 简单 OLS 回归 | `regress()` | Stable |
-| 控制一个固定效应 | `areg()` 或 `xtreg_fe()` | Stable |
-| 控制多个固定效应 (HDFE) | `reghdfe()` | Beta |
-| 工具变量 2SLS | `ivregress_2sls()` | Stable |
-| IV + 多个固定效应 | `ivreghdfe()` | Beta |
-| 二元结果 (0/1) | `logit()` 或 `probit()` | Stable |
-| 计数数据 | `poisson()` | Stable |
-| 计数 + 多个固定效应 | `ppmlhdfe()` | Beta |
-| 交错处理 DID | `did_imputation()`、`csdid()`、`eventstudyinteract()` | Beta |
-| 断点回归 (RD) | `rdrobust()` | Beta |
+| 普通最小二乘 | [regress](./command-support-matrix/regress.md) | `x=["age", "i.region"]` |
+| 面板固定效应 | [xtreg_fe](./command-support-matrix/xtreg-fe.md) | `fe="firm"` |
+| 吸收一个固定效应 | [areg](./command-support-matrix/areg.md) | `absorb="firm"` |
+| 多维固定效应 | [reghdfe](./command-support-matrix/reghdfe.md) | `absorb=["firm", "year"]` |
+| 工具变量 | [ivregress_2sls](./command-support-matrix/ivregress-2sls.md)、[ivreghdfe](./command-support-matrix/ivreghdfe.md) | 用 `x_exog`、`x_endog` 和 `instruments` 分别指定外生解释变量、内生解释变量和排除工具。后者还需 `absorb`。 |
+| 二元结果 | [logit](./command-support-matrix/logit.md)、[probit](./command-support-matrix/probit.md) | 数值型结果，样本中同时有 0 和 1 |
+| 计数或其他非负结果 | [poisson](./command-support-matrix/poisson.md)、[ppmlhdfe](./command-support-matrix/ppmlhdfe.md) | 用带 `absorb` 的 PPML 估计固定效应模型 |
+| 分期实施政策 | [did_imputation](./command-support-matrix/did-imputation.md)、[eventstudyinteract](./command-support-matrix/eventstudyinteract.md)、[csdid](./command-support-matrix/csdid.md) | 分别核对各命令的首次处理期编码 |
+| 断点回归 | [rdrobust](./command-support-matrix/rdrobust.md) | `x="score"` 和断点 `c` |
 
-详细参数支持范围请参阅 [命令支持矩阵](./command-support-matrix/README.md)。
+大多数估计命令返回 `ResultSchema`。`csdid` 返回拟合好的模型，
+用 `model.result` 获取事件研究结果，用 `model.estat("simple")` 获取总体处理后效应。
+绘图辅助函数 `stataflow.compat.stata.rdplot` 返回包含绘图数据的字典。
 
-## 6. 两层使用方式
+## 查看和保存估计结果
 
-### 6.1 Stata 风格命令层（推荐）
+`display()` 打印表格，`summary(width=100)` 返回文本，`to_html()` 返回适合
+笔记本或报告的 HTML。`show_ci=False` 可以隐藏置信区间。对于 `regress`、
+`xtreg_fe` 和 `areg`，`level=90` 将系数置信水平设为 90%。表头随存档中的
+置信水平变化。旧存档若缺少置信水平，仍显示原上下界，表头只标明是置信区间。
 
-```python
-from stataflow.compat.stata import regress, reghdfe, logit, ivregress_2sls
-
-result = regress(df, y="wage", x=["edu", "exper"], vce="robust")
-result = reghdfe(df, y="wage", x=["edu", "exper"],
-                 absorb="firm_id year", vce="cluster", cluster="state")
-result = logit(df, y="inlf", x=["nwifeinc", "educ", "exper"])
-result = ivregress_2sls(df, y="lwage", x_exog=["edu"],
-                         x_endog=["exper"], instruments=["age", "kidslt6"],
-                         vce="robust")
-```
-
-返回 `ResultSchema`，包含 `.coefficients`、`.fit`、`.sample`、`.summary()`。
-
-IV 命令可通过 `first=True` 请求一阶段诊断，结果保存在类型化的
-`result.iv.first_stage` 列表中，完整展示模式也会自动输出：
+需要对同一组变量反复拟合时，可以使用原生估计器。
+内存中的每个结果对象都保留了对应估计样本的拟合状态。
 
 ```python
-result = ivregress_2sls(
-    df, y="lwage", x_exog=["edu"], x_endog=["exper"],
-    instruments=["age", "kidslt6"], vce="robust", first=True
-)
-result.display()
-for stage in result.iv.first_stage:
-    print(f"{stage['name']}: partial R2={stage['partial_r2']:.4f}, "
-          f"F={stage['f_stat']:.2f}")
+import numpy as np
+import pandas as pd
+from stataflow import OLS
+from stataflow.results import ResultSchema
+
+rng = np.random.default_rng(15)
+x = rng.normal(size=100)
+df = pd.DataFrame({"y": 1 + x + rng.normal(size=100), "x": x,
+                   "firm": np.repeat(np.arange(20), 5)})
+df.loc[0, "firm"] = np.nan
+model = OLS(df, y="y", x=["x"])
+clustered = model.fit(vce="cluster", cluster="firm")
+robust = model.fit(vce="robust")
+assert len(clustered.predict()) == 99 and len(robust.predict()) == 100
+
+payload = clustered.to_json()
+saved = ResultSchema.from_json(payload)
+saved.validate()
+table = pd.DataFrame(saved.to_dict()["coefficients"]).set_index("name")
+names = saved.variance.row_names
+cov = pd.DataFrame(saved.variance.values, index=names, columns=names)
+print(table.loc["x", ["beta", "std_err", "p_value", "ci_low", "ci_high"]])
+print(cov.loc["x", "x"], saved.fit.model_test, saved.fit.model_pvalue)
+print(saved.summary(width=100))
 ```
 
-弱识别和过度识别诊断在适用时通过 `result.iv` 提供。
+- `to_dict()` 独立复制公开字段。`to_json()` 将非有限数编码为 JSON `null`。
+  两种导出都不含拟合器或保存的固定效应等内存附件。若后续需要预测值和边际
+  效应，请先计算并另行保存。
+- 查看 `saved.fit.model_test`、`saved.fit.model_stat` 和
+  `saved.fit.model_pvalue`，确认模型整体检验的类型和结果。命令使用卡方检验
+  或协方差矩阵秩不足时，F 统计量可能为空。先读 `saved.diagnostics.warnings`，
+  再判断可选统计量是否为 `None`，最后设置输出格式。
+- 系数行的 `t_stat` 保存表头所示的 t 或 z 统计量。计算前先检查 `is_base`
+  和 `is_omitted`。缺失的推断量可能显示为 `NaN`。省略项的占位零值无法用来
+  判断该项的效应。
+- 用 `variance.row_names` 给协方差矩阵标注行列名。Logit 和 Poisson 报告比值时，
+  保存的协方差仍在原始系数尺度上。PPML 使用 `eform=True` 时也会变换报告的
+  协方差。若要在线性预测尺度上做对比，可直接拟合未取指数的模型。
 
-### 6.2 核心 estimator 层（进阶）
+## 用原始变量预测并报告边际效应
+
+用 `i.` 标记非负整数编码的分类变量，用 `c.` 标记连续变量。
+命令层自动展开这些项。原生估计器直接接收展开后的设计矩阵列。
+下面的例子把类别 1 设为参照组。新数据只包含类别 0 和 2，预测时仍沿用原参照组。
 
 ```python
-from stataflow import OLS, AbsorbingOLS
+import numpy as np
+import pandas as pd
+from stataflow import logit
 
-model = OLS(data=df, y="wage", x=["edu", "exper"])
-result = model.fit(vce="robust")
-predictions = model.predict(type="xb")        # 线性预测值
+rng = np.random.default_rng(17)
+x = rng.normal(size=450)
+g = np.arange(450) % 3
+eta = -0.6 + 0.4 * g + (0.5 + 0.15 * g) * x
+df = pd.DataFrame({"y": rng.binomial(1, 1 / (1 + np.exp(-eta))), "x": x, "g": g})
+fit = logit(df, y="y", x=["ib1.g##c.x"], vce="robust")
 
-model = AbsorbingOLS(data=df, y="wage", x=["edu"], absorb="firm_id")
-result = model.fit(vce="cluster", cluster="state")
+new = pd.DataFrame({"g": [0, 2], "x": [1.0, 1.0]})
+print(fit.predict("pr", newdata=new))
+ame = fit.margins("dydx")
+at_mean = fit.margins("atmeans")
+print(pd.DataFrame({"effect": ame.params, "se": ame.bse, "p": ame.pvalues}))
+print(ame.conf_int["x"], at_mean.params["x"])
 ```
 
-用于需要 `predict()`、`margins()`、编程化迭代模型的场景。
+`"dydx"` 在估计样本上取平均。对于 `x`，它计算预测概率对 `x` 的平均导数。
+对于 `2.g`，它先分别把每一行的组别设为 1 和 2，重算交互项，再对两种情形
+下的预测概率之差取平均。`"atmeans"` 则在协变量均值处计算效应。
+非线性模型中两种结果可以不同。边际效应的置信水平为 95%。
 
-## 7. 因子变量
+| 项 | 含义 |
+|---|---|
+| `i.g`、`ib1.g` | 默认使用观测到的最小类别作为参照组，也可显式指定类别 1。 |
+| `o2.g` | 单独写时省略类别 2。在交互项中，Stata 按 `i.g` 展开这一修饰符。 |
+| `i.g#c.x` | 若没有另列 `x`，每组单独估计斜率。名称含 `0b.g#c.x` 的行也可能有估计值。 |
+| `i.g##c.x` | 包含两个主效应与交互项。其他组相对参照组的斜率差由交互项系数给出。 |
+| `c.x##c.x` | 包含 `x` 及其平方项。 |
 
-所有 `x` 参数均支持 Stata 风格因子变量语法：
+StataFlow 将 `#` 和 `##` 内未写前缀的变量视作连续变量。
+迁移 Stata 公式时建议写全前缀，并对同一变量使用一致的参照组。
+单个表达式中混用 `#` 和 `##`、以及 `L.x` 等时间序列算子均不支持。
+要计算交互项的边际效应，请使用包含两个主效应的二阶交互式。
+某些类别组合没有观测时，对比可能无法估计，请检查效应及标准误是否缺失。
 
-| 语法 | 含义 | 示例 |
-|---|---|---|
-| `i.var` | 从分类变量生成虚拟变量 | `i.state` |
-| `ibN.var` | 将基组设为第 N 类 | `ib2.state` |
-| `oN.var` | 省略第 N 类 | `o3.state` |
-| `c.var` | 显式声明为连续变量 | `c.age` |
-| `var1#var2` | 仅交互项 | `state#post` |
-| `var1##var2` | 主效应 + 交互项 | `state##post` |
+### 哪些预测可用？
 
-**注意**：`#` / `##` 中的裸变量默认按连续变量处理。三向及更高阶
-交互（如 `i.g1#i.g2#c.x3`）受支持；`L.x` / `F.x` 时间序列算子以及
-不指定水平的 `ib.` 不受支持。
+| 命令 | 常用预测类型 | 可传新数据 | 边际效应 |
+|---|---|---|---|
+| `regress` | `xb`、`residuals` | 可以，计算残差时还需结果变量 | 支持 |
+| `xtreg_fe` | `xb`、个体效应 `u`、完整拟合值 `xbu`、组内误差 `e`、复合误差 `ue` | 仅 `xb` 和 `ue`，后者也可写成 `residuals` | 支持 |
+| `areg`、`reghdfe` | `xb`、包含固定效应的 `xbd`、`residuals`、`stdp` | 否 | 支持 |
+| `logit`、`probit`、`poisson` | 线性指数 `xb`、二元概率 `pr`、均值 `mu` | 可以 | 支持 |
+| `ppmlhdfe` | `mu` 包含吸收的固定效应和暴露量。`xb` 不含吸收的固定效应。 | 否 | 支持平均效应。[均值处效应有限制](./command-support-matrix/ppmlhdfe.md)。 |
+| `ivreghdfe` | `xb`、`xbd`、`residuals`、`stdp` | 否 | 否 |
+| `ivregress_2sls`、DID 和 RD | 直接读取已报告的估计值 | 否 | 否 |
 
-## 8. 已知对齐残差
+在内存中的结果对象上做样本外预测时，传入原始变量列。
+因子值缺失会得到缺失的预测值，未见过的新类别会触发错误。
+`stdp` 衡量已报告线性预测值的不确定性，不包含未来观测的随机误差。
 
-以下少数场景下，StataFlow 的输出与 Stata 17 存在已记录的容忍度内差异。这些**不是 bug**，而是由实现路径选择导致的结构性差异，并已通过 ADR 归档。
+## 比较结果前先核对推断口径
 
-| 领域 | 残差 | 容忍度 | 说明 |
-|------|------|--------|------|
-| 双向聚类 `_cons` 标准误（`reghdfe`、`ivreghdfe`、`ppmlhdfe`） | ~2–16% | 已记录 | [ADR-0003](./adr/ADR-0003-lsdv-cons-se-under-multiway-cluster.md)：LSDV 与迭代去均值框架的结构性差异。**斜率标准误仍保持 `< 1e-6` 对齐。** |
-| 双向聚类秩亏回退 | RuntimeWarning | 已记录 | 当 Cameron-Gelbach-Miller meat 矩阵非正定时，会应用 PSD fix。非秩亏场景下斜率标准误仍保持精确。 |
-| `ivreghdfe` cluster `stdp`（cluster 嵌套所有 FE 时） | ~0.28% | `rtol=5e-3` | 已知的小样本修正因子差异 |
-| `ppmlhdfe` 残差 | ~0.35% | `rtol=5e-3` | IRLS/HDFE 收敛精度差异 |
+1. **先比样本。** `sample.n_input_rows` 是输入行数。`sample.nobs` 和
+   `sample.sample_mask` 描述命令实际使用的样本。解释变量、原始因子、
+   聚类标识或权重缺失都可能改变样本。吸收固定效应还可能剔除只剩一条
+   观测的组。断点回归带宽内的样本数见 `rd.n_eff_left` 和 `rd.n_eff_right`。
+2. **核对权重。** `regress` 和 `areg` 通过 `aweight` 接收分析权重，
+   也可以传按行位置对齐的数组。`reghdfe` 接收分析权重列名，
+   `ppmlhdfe` 用 `pweight` 指定概率权重列。`regress` 剔除权重缺失或
+   为零的行，再把正权重归一化，使其总和等于入样行数。`regress` 不支持
+   分析权重与双向聚类同时使用。`rdrobust(weights=...)` 将观测的正权重
+   乘入核权重。
+3. **核对协方差估计方式。** 单向聚类用 `vce="cluster", cluster="firm"`。
+   在 `regress`、`reghdfe`、`ivreghdfe` 或 `ppmlhdfe` 中，用
+   `cluster=["firm", "year"]` 指定双向聚类。只吸收企业与年份效应不会自动
+   按这两维聚类。`xtreg_fe(vce="robust")` 按面板个体聚类。
+   `regress` 双向聚类后，整体 F 检验保留常规统计量，斜率推断使用聚类协方差。
+4. **核对检验定义。** `ivregress_2sls` 的结构方程使用 z 统计量，整体检验
+   通常为 Wald 卡方检验。`first=True` 为每个内生变量单独给出一阶段 F 检验。
+   读取过度识别统计量时，要同时读取 `iv.overidentification_label`。
+   常规 Sargan 检验和稳健得分检验所依赖的假设不同。
+   [工具变量示例](./cookbook.zh-CN.md#工具变量)介绍聚类推断、吸收固定效应和弱识别。
+5. **核对处理批次编码。** 个体编号可以是零。`did_imputation` 以首次处理期
+   缺失表示从未处理，零期可以是真实处理期。`csdid` 以批次编码零表示从未处理。
+   建议单独保存从未处理指示变量，必要时对时间轴和所有已处理组的首次处理期
+   加上同一个常数。参见[面板示例](./cookbook.zh-CN.md#双重差分)。
 
-## 9. 后估计 (Post-Estimation)
+6. **确认处理效应的口径。** `did_imputation` 默认合并各期符合条件的处理观测。
+   要逐期估计加权效应，请传 `allhorizons=True`。若指定个体趋势，处理前
+   必须有足够的观测来识别斜率。[加权示例](./cookbook.zh-CN.md#在内存中保留插补效应和权重)
 
-```python
-from stataflow import OLS, Logit
-from stataflow.postestimation import estat_summarize, estat_ic
-
-# 预测
-model = OLS(data=df, y="y", x=["x1", "x2"]); model.fit()
-xb = model.predict(type="xb")
-residuals = model.predict(type="residuals")
-
-model = Logit(data=df, y="y_bin", x=["x1", "x2"]); model.fit()
-pr = model.predict(type="pr")     # 预测概率
-
-# estat summarize
-summary = estat_summarize(result, data=df, variables=["y", "x1", "x2"], dep_var="y")
-
-# estat ic（信息准则）
-ic = estat_ic(result)
-print(f"AIC = {ic['aic']:.2f}, BIC = {ic['bic']:.2f}")
-```
-
-### CSDID 结果契约
-
-`csdid()` 返回拟合好的 `CSDID` 模型对象而非 `ResultSchema`。该模型提供默认可展示结果（ADR-0005）：
-
-```python
-from stataflow.compat.stata import csdid
-
-model = csdid(df, y="y", id="id", time="time", first_treat="first_treat")
-
-model.display()          # 默认（event）聚合的 Stata 风格表格
-text = model.summary()   # 同一表格的字符串形式
-result = model.result    # 默认（event）聚合的 ResultSchema
-
-# 显式聚合仍通过 estat() 获取
-simple = model.estat("simple")
-pretrend = model.estat("pretrend")
-```
-
-`model.result` 与 `model.estat("event")` 逐字段一致。注意 `aggtype` 是 `model.estat()` 的参数，不是 `csdid()` wrapper 的参数。
-
-## 10. 常见问题
-
-**Q: `x` 为什么必须是列表？** 因为 stataflow 允许在 `x` 中使用 Stata 风格的因子变量语法（例如 `["i.state##c.post"]`），必须用列表来区分单个字符串与变量名列表。
-
-**Q: 不支持我需要的某个 Stata 选项怎么办？** stataflow 对不支持的参数采用 "hard-reject" 策略（报错而非静默忽略）。查阅 [命令支持矩阵](./command-support-matrix/README.md) 确认具体命令的支持范围。
-
-**Q: 如何区分 `xtreg_fe` 和 `reghdfe`？** `xtreg_fe` 用于单一 FE（面板变量），`reghdfe` 支持多个 FE 及高级功能（MAP、斜率吸收、DK VCE 等）。简单面板模型两者均可使用；2+ FE 场景必须用 `reghdfe`。
-
-**Q: 双向聚类标准误的 RuntimeWarning 是什么意思？** 在 `reghdfe`/`ivreghdfe`/`ppmlhdfe` 的双向聚类中，如果某个聚类维度较小或嵌套在固定效应内，可能导致矩条件矩阵秩亏。此时会发出 `RuntimeWarning` 并应用 PSD fix 回退。非秩亏场景下斜率标准误仍保持 `< 1e-6` 对齐；常数项标准误可能存在约 3%（合成数据）至 16%（真实数据）的残差，详见 [ADR-0003](./adr/ADR-0003-lsdv-cons-se-under-multiway-cluster.md)。
-
-## 11. 下一步
-
-- **[Cookbook（英文）](./cookbook.md)** — 逐命令可复制代码示例
-- **[中文使用手册（详细版）](./cookbook.zh-CN.md)** — 含教程、图解和完整代码
-- **[命令支持矩阵](./command-support-matrix/README.md)** — 逐命令完整参数支持表
-- **[示例](../examples/)** — 9 个可直接运行的 demo，覆盖全部 14 个公开命令
-- **[验证证据 JSON](../research/results/validation/evidence-summary.json)** — 可追溯的 Stata 17 对照汇总
-
----
-
-*最后更新：2026 年 7 月。*
+遇到 `ValueError` 或 `NotImplementedError` 时，先查阅[命令支持矩阵](./command-support-matrix/README.md)，
+再决定是否修改模型设定。复现时请同时保留输入行序、命令参数、包版本、
+诊断警告和估计结果。[实用示例](./cookbook.zh-CN.md)提供可单独运行的 Python
+代码及对应的 Stata 命令。[示例目录](../examples/)中还有完整脚本。

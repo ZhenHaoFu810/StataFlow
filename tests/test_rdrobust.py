@@ -56,9 +56,7 @@ def test_rdrobust_senate_real_data_matches_stata():
     Dual-run alignment against Stata 17 on the official rdrobust senate data.
     Stata command: rdrobust vote margin, c(0) h(15)
     """
-    df = pd.read_stata(
-        "tests/data/rdrobust_senate.dta"
-    )
+    df = pd.read_stata("tests/data/rdrobust_senate.dta")
     res = rdrobust(df, y="vote", x="margin", c=0.0, h=15.0)
 
     # Stata ground truth (rdrobust v10.0.0)
@@ -80,9 +78,7 @@ def test_rdrobust_senate_hc0_uniform_matches_stata():
     Dual-run alignment with vce(hc0) and kernel(uniform).
     Stata command: rdrobust vote margin, c(0) h(15) vce(hc0) kernel(uniform)
     """
-    df = pd.read_stata(
-        "tests/data/rdrobust_senate.dta"
-    )
+    df = pd.read_stata("tests/data/rdrobust_senate.dta")
     res = rdrobust(df, y="vote", x="margin", c=0.0, h=15.0, vce="hc0", kernel="uniform")
 
     stata = {
@@ -154,10 +150,7 @@ def test_rdrobust_low_effective_sample_reports_stata_warning():
 
     assert res._rd_extras["N_h_l"] == 5
     assert res._rd_extras["N_h_r"] == 5
-    assert any(
-        "low number of effective observations" in warning
-        for warning in res.diagnostics.warnings
-    )
+    assert any("low number of effective observations" in warning for warning in res.diagnostics.warnings)
 
 
 def test_rdrobust_bwselect_mserd_synthetic():
@@ -177,15 +170,8 @@ def test_rdrobust_bwselect_mserd_real_data_matches_stata():
     Dual-run alignment for automatic bandwidth selection (mserd) without covariates.
     Stata command: rdrobust vote margin, c(0) bwselect(mserd)
 
-    Note: bandwidth selection is a plug-in iterative procedure; small
-    numerical differences (~0.03 %) in h/b propagate to tau/se at the
-    ~0.01 % level.  We use a 5e-4 relative tolerance to accommodate this
-    well-understood algorithmic variance while still rejecting material
-    deviations.
     """
-    df = pd.read_stata(
-        "tests/data/rdrobust_senate.dta"
-    )
+    df = pd.read_stata("tests/data/rdrobust_senate.dta")
     res = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="mserd")
 
     stata = {
@@ -197,12 +183,12 @@ def test_rdrobust_bwselect_mserd_real_data_matches_stata():
         "b_l": 28.028087,
     }
 
-    assert pytest.approx(res._rd_extras["tau_cl"], rel=5e-4) == stata["tau_cl"]
-    assert pytest.approx(res._rd_extras["tau_bc"], rel=5e-4) == stata["tau_bc"]
-    assert pytest.approx(res._rd_extras["se_tau_cl"], rel=5e-4) == stata["se_tau_cl"]
-    assert pytest.approx(res._rd_extras["se_tau_rb"], rel=5e-4) == stata["se_tau_rb"]
-    assert pytest.approx(res._rd_extras["h_l"], rel=5e-4) == stata["h_l"]
-    assert pytest.approx(res._rd_extras["b_l"], rel=5e-4) == stata["b_l"]
+    assert pytest.approx(res._rd_extras["tau_cl"], rel=1e-6, abs=0) == stata["tau_cl"]
+    assert pytest.approx(res._rd_extras["tau_bc"], rel=1e-6, abs=0) == stata["tau_bc"]
+    assert pytest.approx(res._rd_extras["se_tau_cl"], rel=1e-6, abs=0) == stata["se_tau_cl"]
+    assert pytest.approx(res._rd_extras["se_tau_rb"], rel=1e-6, abs=0) == stata["se_tau_rb"]
+    assert pytest.approx(res._rd_extras["h_l"], rel=1e-6, abs=0) == stata["h_l"]
+    assert pytest.approx(res._rd_extras["b_l"], rel=1e-6, abs=0) == stata["b_l"]
 
 
 def test_rdrobust_covs_explicit_h_matches_stata():
@@ -234,8 +220,6 @@ def test_rdrobust_covs_bwselect_mserd_matches_stata():
     Dual-run alignment for covariate-adjusted sharp RD with automatic bandwidth.
     Stata command: rdrobust vote margin, c(0) covs(z)
 
-    As with the no-covs bwselect case, plug-in bandwidth selection
-    introduces small numerical differences; 5e-4 tolerance is used.
     """
     df = pd.read_stata("tests/data/rdrobust_senate_with_z.dta")
     res = rdrobust(df, y="vote", x="margin", c=0.0, bwselect="mserd", covs="z")
@@ -248,18 +232,16 @@ def test_rdrobust_covs_bwselect_mserd_matches_stata():
         "h_l": 17.741488,
     }
 
-    assert pytest.approx(res._rd_extras["tau_cl"], rel=5e-4) == stata["tau_cl"]
-    assert pytest.approx(res._rd_extras["tau_bc"], rel=5e-4) == stata["tau_bc"]
-    assert pytest.approx(res._rd_extras["se_tau_cl"], rel=5e-4) == stata["se_tau_cl"]
-    assert pytest.approx(res._rd_extras["se_tau_rb"], rel=5e-4) == stata["se_tau_rb"]
-    assert pytest.approx(res._rd_extras["h_l"], rel=5e-4) == stata["h_l"]
+    assert pytest.approx(res._rd_extras["tau_cl"], rel=1e-6, abs=0) == stata["tau_cl"]
+    assert pytest.approx(res._rd_extras["tau_bc"], rel=1e-6, abs=0) == stata["tau_bc"]
+    assert pytest.approx(res._rd_extras["se_tau_cl"], rel=1e-6, abs=0) == stata["se_tau_cl"]
+    assert pytest.approx(res._rd_extras["se_tau_rb"], rel=1e-6, abs=0) == stata["se_tau_rb"]
+    assert pytest.approx(res._rd_extras["h_l"], rel=1e-6, abs=0) == stata["h_l"]
 
 
 def test_rdrobust_h_overrides_bwselect():
     """When both h and bwselect are provided, h takes precedence."""
-    df = pd.read_stata(
-        "tests/data/rdrobust_senate.dta"
-    )
+    df = pd.read_stata("tests/data/rdrobust_senate.dta")
     res_h_only = rdrobust(df, y="vote", x="margin", c=0.0, h=15.0)
     res_both = rdrobust(df, y="vote", x="margin", c=0.0, h=15.0, bwselect="mserd")
     # Should produce identical results because h overrides bwselect
@@ -293,10 +275,16 @@ def test_rdrobust_resultschema_model_command():
 # ---------------------------------------------------------------------------
 
 _ALL_SELECTORS = [
-    "mserd", "msesum", "msetwo",
-    "msecomb1", "msecomb2",
-    "cerrd", "cersum", "certwo",
-    "cercomb1", "cercomb2",
+    "mserd",
+    "msesum",
+    "msetwo",
+    "msecomb1",
+    "msecomb2",
+    "cerrd",
+    "cersum",
+    "certwo",
+    "cercomb1",
+    "cercomb2",
 ]
 
 
@@ -377,10 +365,12 @@ def test_rdrobust_bwselect_msetwo_can_differ_per_side():
     rng = np.random.default_rng(42)
     n = 500
     # Asymmetric density: more mass on left
-    x = np.concatenate([
-        rng.uniform(-1, 0, size=int(n * 0.7)),
-        rng.uniform(0, 1, size=int(n * 0.3)),
-    ])
+    x = np.concatenate(
+        [
+            rng.uniform(-1, 0, size=int(n * 0.7)),
+            rng.uniform(0, 1, size=int(n * 0.3)),
+        ]
+    )
     y = 5 + 3 * x + 2.0 * (x >= 0) + rng.normal(0, 0.5, size=n)
     df = pd.DataFrame({"y": y, "x": x})
 
@@ -402,6 +392,7 @@ def test_rdrobust_bwselect_all_senate_runs():
 # ---------------------------------------------------------------------------
 # Wave 8 Phase B: Weights support tests
 # ---------------------------------------------------------------------------
+
 
 def test_rdrobust_weights_basic():
     """Frequency weights should run and produce different estimates than unweighted."""
@@ -436,6 +427,7 @@ def test_rdrobust_weights_with_bwselect():
 # Wave 8 Phase C: Masspoints support tests
 # ---------------------------------------------------------------------------
 
+
 def _make_masspoints_data(n=500, seed=42):
     """Create RD data with mass points in the running variable."""
     rng = np.random.default_rng(seed)
@@ -457,8 +449,9 @@ def test_rdrobust_masspoints_adjust_uses_m():
     # adjust mode uses M instead of N, so c_bw is larger, which should lead to
     # larger or equal effective bandwidths (though the relationship is not strictly
     # monotonic due to the three-step plug-in, bandwidths should differ)
-    assert res_adj._rd_extras["h_l"] != res_off._rd_extras["h_l"], \
+    assert res_adj._rd_extras["h_l"] != res_off._rd_extras["h_l"], (
         "adjust and off should produce different bandwidths with mass points data"
+    )
 
 
 def test_rdrobust_masspoints_check_runs():
@@ -494,6 +487,7 @@ def test_rdrobust_masspoints_user_bwcheck_preserved():
 # ---------------------------------------------------------------------------
 # Wave 8 Phase D: Fuzzy RD support tests
 # ---------------------------------------------------------------------------
+
 
 def _make_fuzzy_rd_data(n=500, seed=42, jump_y=2.0, jump_t=0.5, cutoff=0.0):
     rng = np.random.default_rng(seed)
@@ -573,10 +567,11 @@ def test_rdrobust_fuzzy_bwselect_without_sharpbw_rejected():
 # Wave 8 Phase E: Cluster VCE support tests
 # ---------------------------------------------------------------------------
 
+
 def test_rdrobust_cluster_basic():
     """vce='cluster' should run and produce different SEs than nn."""
     df = _make_rd_data(n=500, jump=2.0)
-    df["g"] = np.repeat(np.arange(50), 10)[:len(df)]
+    df["g"] = np.repeat(np.arange(50), 10)[: len(df)]
     res_nn = rdrobust(df, y="y", x="x", c=0.0, h=0.5, vce="nn")
     res_cl = rdrobust(df, y="y", x="x", c=0.0, h=0.5, vce="cluster", cluster="g")
     assert res_cl._rd_extras["se_tau_rb"] > 0
@@ -587,7 +582,7 @@ def test_rdrobust_cluster_basic():
 def test_rdrobust_nncluster_basic():
     """vce='nncluster' should run and produce different SEs than nn."""
     df = _make_rd_data(n=500, jump=2.0)
-    df["g"] = np.repeat(np.arange(50), 10)[:len(df)]
+    df["g"] = np.repeat(np.arange(50), 10)[: len(df)]
     res_nn = rdrobust(df, y="y", x="x", c=0.0, h=0.5, vce="nn")
     res_nncl = rdrobust(df, y="y", x="x", c=0.0, h=0.5, vce="nncluster", cluster="g")
     assert res_nncl._rd_extras["se_tau_rb"] > 0
@@ -597,7 +592,7 @@ def test_rdrobust_nncluster_basic():
 def test_rdrobust_cluster_few_clusters():
     """Cluster VCE with only 5 clusters per side should run without error."""
     df = _make_rd_data(n=100, jump=2.0)
-    df["g"] = np.repeat(np.arange(5), 20)[:len(df)]
+    df["g"] = np.repeat(np.arange(5), 20)[: len(df)]
     # Ensure clusters exist on both sides of cutoff
     assert (df["x"] < 0).any() and (df["x"] >= 0).any()
     res = rdrobust(df, y="y", x="x", c=0.0, h=0.5, vce="cluster", cluster="g")
@@ -614,7 +609,7 @@ def test_rdrobust_cluster_without_cluster_var_rejected():
 def test_rdrobust_cluster_with_bwselect():
     """Cluster VCE should work with automatic bandwidth selection."""
     df = _make_rd_data(n=500, jump=2.0)
-    df["g"] = np.repeat(np.arange(50), 10)[:len(df)]
+    df["g"] = np.repeat(np.arange(50), 10)[: len(df)]
     res = rdrobust(df, y="y", x="x", c=0.0, bwselect="mserd", vce="cluster", cluster="g")
     assert res._rd_extras["h_l"] > 0
     assert res._rd_extras["se_tau_rb"] > 0
@@ -624,11 +619,8 @@ def test_rdrobust_cluster_fuzzy_with_covs():
     """Three-way interaction: fuzzy RD + covariates + cluster VCE should run."""
     df = _make_fuzzy_rd_data(n=500, jump_y=2.0, jump_t=0.5)
     df["z"] = np.random.default_rng(42).normal(0, 1, size=len(df))
-    df["g"] = np.repeat(np.arange(50), 10)[:len(df)]
-    res = rdrobust(
-        df, y="y", x="x", c=0.0, h=0.5,
-        fuzzy="t", covs="z", vce="cluster", cluster="g"
-    )
+    df["g"] = np.repeat(np.arange(50), 10)[: len(df)]
+    res = rdrobust(df, y="y", x="x", c=0.0, h=0.5, fuzzy="t", covs="z", vce="cluster", cluster="g")
     assert math.isfinite(res._rd_extras["tau_cl"])
     assert res._rd_extras["se_tau_rb"] > 0
 
@@ -636,6 +628,7 @@ def test_rdrobust_cluster_fuzzy_with_covs():
 # ---------------------------------------------------------------------------
 # Wave 8 Phase F: rdplot companion command tests
 # ---------------------------------------------------------------------------
+
 
 def test_rdplot_basic():
     """rdplot should return bins and fit data."""
@@ -706,7 +699,8 @@ def test_rdplot_with_covs():
 
     df = _make_rd_data(n=500, jump=2.0)
     df["z"] = np.random.default_rng(42).normal(0, 1, size=len(df))
-    res = rdplot(df, y="y", x="x", c=0.0, covs="z")
+    with pytest.warns(UserWarning, match="covs"):
+        res = rdplot(df, y="y", x="x", c=0.0, covs="z")
     assert len(res["bins"]) > 0
     assert len(res["fit"]) > 0
 

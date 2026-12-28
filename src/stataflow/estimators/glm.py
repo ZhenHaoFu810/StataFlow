@@ -1,27 +1,32 @@
 """
 GLM estimators - Logit, Probit, and Poisson aligned with Stata's official commands.
 
-Implements MLE via IRLS (Iteratively Reweighted Least Squares) / Fisher scoring
-with convergence criteria matched to Stata 17.
+Fits maximum likelihood models using Newton steps and observed information.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 from scipy.optimize import linprog
-from scipy.stats import norm as norm_dist, chi2 as chi2_dist
-from typing import Optional
-from types import SimpleNamespace
+from scipy.special import expit, log_expit, log_ndtr, ndtr, xlogy
+from scipy.stats import chi2 as chi2_dist
+from scipy.stats import norm as norm_dist
+
+from stataflow.estimators._poisson_likelihood import half_deviance, poisson_fit_statistics, saturated_loglik
+from stataflow.estimators._sample import estimation_frame, normalize_aweights, numeric_weights
+from stataflow.estimators._vce_utils import compute_cluster_meat, detect_collinear_columns
 from stataflow.results.result import (
-    ResultSchema,
-    ModelInfo,
-    SampleInfo,
-    FitInfo,
     CoefficientRow,
-    VarianceInfo,
     DiagnosticsInfo,
+    FitInfo,
+    ModelInfo,
     ProvenanceInfo,
+    ResultSchema,
+    SampleInfo,
+    VarianceInfo,
 )
 
 
@@ -44,8 +49,14 @@ class GLMBase:
     max_iter : int, default 160
         Maximum IRLS iterations.
     tol : float, default 1e-6
-        Convergence tolerance for log-likelihood relative change.
+        Tolerance for relative log-likelihood change and change in linear predictors.
+    weights : np.ndarray, optional
+        Positive prior weights, normalized to sum to the screened sample size.
+        These are a core estimator feature. Stata wrappers reject aweights.
     """
+
+    _stata_command: str
+    _estimator_family: str
 
     def __init__(
         self,
@@ -56,8 +67,8 @@ class GLMBase:
         missing: str = "drop",
         max_iter: int = 160,
         tol: float = 1e-6,
-        weights: Optional[np.ndarray] = None,
-        discrete_vars: Optional[list[str]] = None,
+        weights: np.ndarray | None = None,
+        discrete_vars: list[str] | None = None,
     ):
         self.data = data
         self.y = y
@@ -67,27 +78,25 @@ class GLMBase:
         self.max_iter = max_iter
         self.tol = tol
         self._weights_input = weights
-        self._weights: Optional[np.ndarray] = None
+        self._weights: np.ndarray | None = None
         inferred_discrete = data.attrs.get("stataflow_discrete_columns", [])
         self._discrete_vars = set(discrete_vars if discrete_vars is not None else inferred_discrete)
-        self._unsupported_factor_margins = bool(
-            data.attrs.get("stataflow_unsupported_factor_margins", False)
-        )
+        self._factor_groups = data.attrs.get("stataflow_factor_groups", {})
 
-        self._design_matrix: Optional[np.ndarray] = None
-        self._dep_var: Optional[np.ndarray] = None
-        self._sample_mask: Optional[list[bool]] = None
+        self._design_matrix: np.ndarray | None = None
+        self._dep_var: np.ndarray | None = None
+        self._sample_mask: list[bool] | None = None
         self._coef_names: list[str] = []
         self._collinear_dropped: list[str] = []
         self._n_input_rows: int = 0
 
         # Fitted state
         self._is_fitted: bool = False
-        self._beta: Optional[np.ndarray] = None
-        self._cov_beta: Optional[np.ndarray] = None
-        self._mu: Optional[np.ndarray] = None
-        self._eta: Optional[np.ndarray] = None
-        self._result: Optional[ResultSchema] = None
+        self._beta: np.ndarray | None = None
+        self._cov_beta: np.ndarray | None = None
+        self._mu: np.ndarray | None = None
+        self._eta: np.ndarray | None = None
+        self._result: ResultSchema | None = None
 
     def _link_inv(self, eta: np.ndarray) -> np.ndarray:
         """Inverse link function: mu = g^{-1}(eta)."""
@@ -101,53 +110,53 @@ class GLMBase:
         """Variance function V(mu)."""
         raise NotImplementedError
 
-    def _loglik(self, y: np.ndarray, mu: np.ndarray) -> float:
-        """Log-likelihood for a single observation (summed)."""
-        raise NotImplementedError
+    def _weighted_sum(self, values: np.ndarray) -> float:
+        """Sum observation contributions using the same weights as the score."""
+        return float(values.sum() if self._weights is None else self._weights @ values)
 
-    def _deviance(self, y: np.ndarray, mu: np.ndarray) -> float:
-        """Deviance (optional, used by Poisson)."""
+    def _loglik(self, y: np.ndarray, eta: np.ndarray, mu: np.ndarray) -> float:
+        """Return the weighted model log likelihood."""
         raise NotImplementedError
 
     def _null_loglik(self, y: np.ndarray) -> float:
-        """Log-likelihood of the null model (intercept only)."""
-        raise NotImplementedError
+        """Log likelihood of the intercept-only binary model."""
+        p = np.average(y, weights=self._weights)
+        return float(len(y) * (xlogy(p, p) + xlogy(1 - p, 1 - p)))
 
-    def _prepare_data(self, cluster_var: Optional[str] = None) -> tuple[np.ndarray, np.ndarray, list[bool], Optional[np.ndarray]]:
+    def _score_information(self, y: np.ndarray, eta: np.ndarray, mu: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Per-observation score and observed information for a canonical link."""
+        return y - mu, self._variance(mu)
+
+    def _weighted_derivatives(self, y: np.ndarray, eta: np.ndarray, mu: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        score, information = self._score_information(y, eta, mu)
+        if self._weights is not None:
+            return self._weights * score, self._weights * information
+        return score, information
+
+    def _prepare_data(
+        self, cluster_var: str | None = None
+    ) -> tuple[np.ndarray, np.ndarray, list[bool], np.ndarray | None]:
         """Prepare design matrix and dependent variable."""
         all_vars = [self.y] + self.x
         if cluster_var is not None and cluster_var not in all_vars:
             all_vars.append(cluster_var)
 
-        df = self.data[all_vars].copy()
+        df = estimation_frame(self.data, all_vars)
         n_input_rows = len(df)
 
-        # Handle weights: add weight column to missing check if provided
-        weight_arr = None
-        if self._weights_input is not None:
-            weight_arr = np.asarray(self._weights_input, dtype=np.float64)
-            if len(weight_arr) != n_input_rows:
-                raise ValueError(
-                    f"weights length ({len(weight_arr)}) must match data length ({n_input_rows})"
-                )
-            df["_stataflow_weights"] = weight_arr
-
-        if self.missing == "drop":
-            mask = df.notna().all(axis=1)
-            df = df[mask]
-        else:
+        if self.missing != "drop":
             raise ValueError(f"missing='{self.missing}' not supported")
-
-        # Extract weights after missing drop
-        if weight_arr is not None:
-            weight_arr = df["_stataflow_weights"].values.astype(np.float64)
-            if np.any(weight_arr <= 0):
-                raise ValueError("aweight requires all weights > 0")
-            # Normalize weights so that sum(w) = N (Stata aweight convention)
-            n_after_drop = len(df)
-            weight_arr = weight_arr * n_after_drop / np.sum(weight_arr)
-            self._weights = weight_arr
-
+        mask = df.notna().all(axis=1).to_numpy(dtype=bool, copy=True)
+        self._weights = None
+        if self._weights_input is not None:
+            weights = numeric_weights(self._weights_input, n_input_rows)
+            if np.any(weights[mask] < 0):
+                raise ValueError("weights must be nonnegative")
+            mask &= weights > 0
+            if mask.any():
+                self._weights = normalize_aweights(weights[mask])
+        if not mask.all():
+            df = df.iloc[mask]
         sample_mask = mask.tolist()
         y = df[self.y].values.astype(np.float64)
 
@@ -171,8 +180,12 @@ class GLMBase:
             raise ValueError("No observations remain after sample screening (all rows have missing values).")
         if X.shape[1] == 0:
             raise ValueError("Design matrix has 0 columns after sample screening. No regressors available.")
+        if not np.isfinite(y).all() or not np.isfinite(X).all():
+            raise ValueError("GLM outcome and regressors must be finite after sample screening.")
 
         X, dropped = self._detect_collinearity(X, self._coef_names)
+        if X.shape[1] == 0 or not np.any(X):
+            raise ValueError("No estimable regressors remain after collinearity screening.")
         self._collinear_dropped = dropped
 
         self._design_matrix = X
@@ -182,11 +195,15 @@ class GLMBase:
 
         return X, y, sample_mask, cluster_arr
 
-    def _detect_collinearity(
-        self, X: np.ndarray, names: list[str]
-    ) -> tuple[np.ndarray, list[str]]:
-        from stataflow.estimators._vce_utils import detect_collinear_columns
+    def _detect_collinearity(self, X: np.ndarray, names: list[str]) -> tuple[np.ndarray, list[str]]:
         X_indep, dropped, kept = detect_collinear_columns(X, names)
+        if self.add_constant and "_cons" in dropped:
+            # Keep the intercept when a constant column or a full set of
+            # indicators also spans it. Preserve public slope ordering.
+            order = [len(names) - 1, *range(len(names) - 1)]
+            _, dropped, indices = detect_collinear_columns(X[:, order], [names[i] for i in order])
+            kept = sorted(order[i] for i in indices)
+            X_indep = X[:, kept]
         self._coef_names = [names[i] for i in kept]
         return X_indep, dropped
 
@@ -205,73 +222,102 @@ class GLMBase:
         converged : bool
             Whether the algorithm converged.
         """
-        n, k = X.shape
-        beta = np.zeros(k)
-
-        ll_old = -np.inf
-        converged = False
+        beta = np.zeros(X.shape[1])
+        if self._stata_command == "poisson" and "_cons" in self._coef_names:
+            mean = np.average(y, weights=self._weights)
+            beta[self._coef_names.index("_cons")] = np.log(mean)
+            mu = np.full_like(y, mean)
+        else:
+            mu = self._link_inv(X @ beta)
+        eta = X @ beta
+        ll_old = self._loglik(y, eta, mu)
 
         for iteration in range(1, self.max_iter + 1):
-            eta = X @ beta
-            mu = self._link_inv(eta)
-
-            # Working weights: w = 1 / (V(mu) * g'(mu)^2)
-            gprime = self._link_deriv(eta, mu)
-            var = self._variance(mu)
-            w = 1.0 / (var * gprime ** 2)
-            w = np.clip(w, 1e-12, 1e12)
-
-            # Multiply by prior weights if provided
-            if self._weights is not None:
-                w = w * self._weights
-                w = np.clip(w, 1e-12, 1e12)
-
-            # Working response: z = eta + (y - mu) * g'(mu)
-            z = eta + (y - mu) * gprime
-
-            # Weighted least squares
-            sqrt_w = np.sqrt(w)
-            Xw = X * sqrt_w[:, np.newaxis]
-            zw = z * sqrt_w
-
+            score, info = self._weighted_derivatives(y, eta, mu)
             try:
-                beta_new = np.linalg.solve(Xw.T @ Xw, Xw.T @ zw)
-            except np.linalg.LinAlgError:
-                beta_new = np.linalg.lstsq(Xw, zw, rcond=None)[0]
+                step = np.linalg.solve(X.T @ (info[:, None] * X), X.T @ score)
+            except np.linalg.LinAlgError as exc:
+                raise RuntimeError("IRLS did not converge: singular observed information") from exc
 
-            ll_new = self._loglik(y, mu)
+            # Compare proposed log likelihoods before accepting a Newton step.
+            # For Poisson the exact gain avoids subtracting large log-factorials.
+            delta = np.asarray(X @ step, dtype=float)
+            for _ in range(64):
+                with np.errstate(over="ignore", invalid="ignore"):
+                    if self._stata_command == "poisson":
+                        diff = self._weighted_sum(y * delta - mu * np.expm1(delta))
+                    else:
+                        trial = eta + delta
+                        diff = self._loglik(y, trial, self._link_inv(trial)) - ll_old
+                if np.isfinite(diff) and diff >= -np.finfo(float).eps * (1.0 + abs(ll_old)):
+                    break
+                step *= 0.5
+                delta *= 0.5
+            else:
+                raise RuntimeError("IRLS did not converge: no finite improving step")
 
-            # Convergence check
-            rel_change = abs(ll_new - ll_old) / (abs(ll_old) + 1.0)
-            param_change = np.max(np.abs(beta_new - beta))
+            beta += step
+            eta = X @ beta
+            # A tiny Newton step can vanish when added to a large log mean.
+            # Updating the Poisson mean multiplicatively retains those bits.
+            mu = mu * np.exp(delta) if self._stata_command == "poisson" else self._link_inv(eta)
+            rel_change = abs(diff) / (abs(ll_old) + 1.0)
+            ll_old += diff
+            # Check changes in predictors, so rescaling x cannot change convergence.
+            if rel_change < self.tol and np.max(np.abs(delta)) < self.tol:
+                self._last_iterations = iteration
+                return beta, mu, eta, True
 
-            if rel_change < self.tol and param_change < self.tol:
-                converged = True
-                beta = beta_new
-                break
-
-            beta = beta_new
-            ll_old = ll_new
-
-        eta = X @ beta
-        mu = self._link_inv(eta)
-        self._last_iterations = iteration
-        return beta, mu, eta, converged
+        self._last_iterations = self.max_iter
+        return beta, mu, eta, False
 
     @staticmethod
-    def _raise_if_completely_separated(X: np.ndarray, y: np.ndarray) -> None:
-        """Detect a linear rule that classifies every binary outcome exactly."""
-        signed_design = (2.0 * y - 1.0)[:, np.newaxis] * X
+    def _separation_feasible(margins: np.ndarray, ties: np.ndarray) -> bool:
+        """Check for a nonzero monotone direction in the log likelihood."""
+        # Nonnegative margins and a positive mean include quasi-separation.
+        # Scaling the direction to mean one excludes the all-zero solution.
         feasibility = linprog(
-            np.zeros(X.shape[1]),
-            A_ub=-signed_design,
-            b_ub=-np.ones(len(y)),
-            bounds=[(None, None)] * X.shape[1],
+            np.zeros(margins.shape[1]),
+            A_ub=-margins,
+            b_ub=np.zeros(len(margins)),
+            A_eq=np.vstack([margins.mean(axis=0), ties]),
+            b_eq=np.r_[1.0, np.zeros(len(ties))],
+            bounds=(None, None),
             method="highs",
         )
         if feasibility.success:
+            return True
+        if feasibility.status != 2:
+            raise RuntimeError(f"Could not rule out separation: {feasibility.message}")
+        return False
+
+    def _raise_if_separated(self, X: np.ndarray, y: np.ndarray) -> None:
+        """Reject designs with a likelihood-increasing direction and no finite MLE."""
+        if self._stata_command == "poisson":
+            # A separating direction must vanish at every positive response.
+            if np.all(y > 0) or np.linalg.matrix_rank(X[y > 0]) == X.shape[1]:
+                return
+            scale = np.max(np.abs(X), axis=0)
+            if self._separation_feasible(-X[y == 0] / scale, X[y > 0] / scale):
+                raise RuntimeError("Poisson separation: zero counts are predicted perfectly for part of the sample")
+            return
+
+        # A nonzero separating direction must have a strict margin on every
+        # full-rank subset. An infeasible subset therefore rules it out for
+        # all rows. A feasible or rank-deficient subset requires the full LP.
+        n, k = X.shape
+        size = max(256, 8 * k)
+        if n > 2 * size:
+            indices = np.linspace(0, n - 1, num=size, dtype=np.intp)
+            subset = X[indices]
+            if np.linalg.matrix_rank(subset) == k:
+                signed = (2 * y[indices] - 1)[:, None] * subset
+                if not self._separation_feasible(signed / np.max(abs(subset), axis=0), X[:0]):
+                    return
+        margins = (2 * y - 1)[:, None] * X
+        if self._separation_feasible(margins / np.max(abs(X), axis=0), X[:0]):
             raise RuntimeError(
-                "outcome predicts data perfectly (complete separation; Stata r(2000))"
+                "outcome predicts data perfectly for some or all rows (complete or quasi-complete separation)"
             )
 
     def _compute_vce(
@@ -280,71 +326,32 @@ class GLMBase:
         y: np.ndarray,
         mu: np.ndarray,
         eta: np.ndarray,
-        beta: np.ndarray,
         vce: str,
-        cluster_arr: Optional[np.ndarray],
-    ) -> tuple[np.ndarray, Optional[int]]:
-        """Compute variance-covariance matrix."""
-        n, k = X.shape
-        gprime = self._link_deriv(eta, mu)
-        var = self._variance(mu)
-        w = 1.0 / (var * gprime ** 2)
-        w = np.clip(w, 1e-12, 1e12)
-
-        # Multiply by prior weights if provided
-        p = self._weights
-        if p is not None:
-            w = w * p
-            w = np.clip(w, 1e-12, 1e12)
-
-        sqrt_w = np.sqrt(w)
-        Xw = X * sqrt_w[:, np.newaxis]
-        XtX_inv = np.linalg.inv(Xw.T @ Xw)
-
-        cluster_count = None
-
+        cluster_arr: np.ndarray | None,
+    ) -> tuple[np.ndarray, int | None]:
+        """Use observed information for conventional and sandwich covariance."""
+        score, info = self._weighted_derivatives(y, eta, mu)
+        bread = np.linalg.inv(X.T @ (info[:, None] * X))
         if vce == "ols":
-            cov_beta = XtX_inv
-        elif vce == "robust":
-            # Sandwich: score = p * (y-mu) / (V(mu)*g'(mu)) * x
-            residuals = y - mu
-            # score_factor = 1 / (V(mu) * g'(mu)); for canonical links this equals 1
-            score_factor = 1.0 / (var * gprime)
-            if p is not None:
-                score_factor = p * score_factor
-            score = X * (score_factor * residuals)[:, np.newaxis]
-            meat = score.T @ score
-            n_adj = n / (n - 1) if n > 1 else 1.0
-            cov_beta = n_adj * XtX_inv @ meat @ XtX_inv
-        elif vce == "cluster":
-            residuals = y - mu
-            score_factor = 1.0 / (var * gprime)
-            if p is not None:
-                score_factor = p * score_factor
-            unique_clusters = np.unique(cluster_arr)
-            if len(unique_clusters) <= 1:
-                raise ValueError(
-                    f"cluster-robust VCE requires at least 2 clusters, found {len(unique_clusters)}"
-                )
-            meat = np.zeros((k, k))
-            for g_val in unique_clusters:
-                mask = cluster_arr == g_val
-                score_g = X[mask].T @ (score_factor[mask] * residuals[mask])
-                meat += np.outer(score_g, score_g)
-            cluster_count = len(unique_clusters)
-            # MLE cluster VCE uses only G/(G-1) adjustment (Stata convention).
-            # Unlike linear models, MLE does not multiply by (N-1)/(N-k).
-            g_adj = cluster_count / (cluster_count - 1)
-            cov_beta = g_adj * XtX_inv @ meat @ XtX_inv
+            return bread, None
+        if vce == "cluster":
+            if cluster_arr is None:
+                raise ValueError("cluster variable required when vce='cluster'.")
+            meat, groups = compute_cluster_meat(X, score, cluster_arr)
+            if groups <= 1:
+                raise ValueError(f"cluster-robust VCE requires at least 2 clusters, found {groups}")
+            adjustment = groups / (groups - 1)
         else:
-            raise ValueError(f"vce='{vce}' not supported")
-
-        return cov_beta, cluster_count
+            groups = None
+            scores = X * score[:, None]
+            meat = scores.T @ scores
+            adjustment = len(y) / (len(y) - 1) if len(y) > 1 else 1.0
+        return adjustment * bread @ meat @ bread.T, groups
 
     def fit(
         self,
         vce: str = "ols",
-        cluster: Optional[str] = None,
+        cluster: str | None = None,
         alpha: float = 0.05,
         eform: bool = False,
     ) -> ResultSchema:
@@ -355,9 +362,17 @@ class GLMBase:
         eform : bool
             If True, report exponentiated coefficients (incidence-rate ratios
             for Poisson, odds ratios for Logit). Standard errors are transformed
-            via the delta method; z-stats, p-values, and CIs remain on the
-            original scale, matching Stata's ``eform`` behavior.
+            via the delta method and confidence limits are exponentiated.
+            Tests, covariance and predictions use the original coefficients.
         """
+        if self._stata_command == "probit" and eform:
+            raise ValueError("eform is not defined for probit. Use the coefficients or marginal effects.")
+        if isinstance(self.max_iter, bool) or not isinstance(self.max_iter, (int, np.integer)) or self.max_iter < 1:
+            raise ValueError("max_iter must be a positive integer")
+        if not np.isfinite(self.tol) or self.tol <= 0:
+            raise ValueError("tol must be positive and finite")
+        if not 0 < alpha < 1:
+            raise ValueError("alpha must be between 0 and 1")
         if vce not in ("ols", "robust", "cluster"):
             raise ValueError(f"vce='{vce}' not supported. Use 'ols', 'robust', or 'cluster'.")
         if vce == "cluster" and cluster is None:
@@ -370,46 +385,52 @@ class GLMBase:
         k = X.shape[1]
 
         # Validate outcome domain before fitting
-        if self.__class__.__name__ in ("Logit", "Probit"):
+        if self._stata_command in ("logit", "probit"):
             if not np.all(np.isin(y, [0, 1])):
-                raise ValueError(
-                    f"{self.__class__.__name__} requires dependent variable to be binary (0 or 1)"
-                )
-            self._raise_if_completely_separated(X, y)
-        elif self.__class__.__name__ == "Poisson":
+                raise ValueError(f"{self.__class__.__name__} requires dependent variable to be binary (0 or 1)")
+            if np.all(y == y[0]):
+                raise ValueError("Binary outcome does not vary in the estimation sample (Stata r(2000))")
+        elif self._stata_command == "poisson":
             if np.any(y < 0):
                 raise ValueError("Poisson requires dependent variable to be non-negative")
+            if not np.any(y > 0):
+                raise ValueError(
+                    "Poisson requires at least one positive outcome in the estimation sample (Stata r(498))"
+                )
 
+        self._raise_if_separated(X, y)
         beta, mu, eta, converged = self._irls_fit(X, y)
 
         if not converged:
             raise RuntimeError("IRLS did not converge")
 
-        ll_model = self._loglik(y, mu)
-        ll_null = self._null_loglik(y)
-        pseudo_r2 = 1.0 - ll_model / ll_null if ll_null != 0 else None
+        deviance: float | None
+        if self._stata_command == "poisson":
+            ll_model, deviance, lr, pseudo_r2 = poisson_fit_statistics(
+                y, mu, self._weights, null_model=self.add_constant
+            )
+        else:
+            ll_model = self._loglik(y, eta, mu)
+            ll_null = self._null_loglik(y) if self.add_constant else None
+            pseudo_r2 = 1.0 - ll_model / ll_null if ll_null else None
+            lr = 2 * (ll_model - ll_null) if ll_null is not None else None
+            deviance = -2.0 * ll_model if self._stata_command == "logit" else None
 
-        df_model = float(k - 1) if self.add_constant else float(k)
         df_resid = float(n - k)
-
-        cluster_count = None
-
-        cov_beta, cluster_count_vce = self._compute_vce(X, y, mu, eta, beta, vce, cluster_arr)
-        if cluster_count is None:
-            cluster_count = cluster_count_vce
+        cov_beta, cluster_count = self._compute_vce(X, y, mu, eta, vce, cluster_arr)
 
         diag_cov = np.diag(cov_beta)
         diag_cov = np.maximum(diag_cov, 0)
         se = np.sqrt(diag_cov)
 
-        z_stats = beta / se
-        p_values = 2 * (1 - norm_dist.cdf(np.abs(z_stats)))
+        z_stats = np.divide(beta, se, out=np.full_like(beta, np.nan), where=se > 0)
+        p_values = 2 * norm_dist.sf(np.abs(z_stats))
         z_crit = norm_dist.ppf(1 - alpha / 2)
         ci_low = beta - z_crit * se
         ci_high = beta + z_crit * se
 
         # eform: exponentiate coefficients and transform SE via delta method
-        # z-stats, p-values, and CIs remain on the original scale (Stata convention)
+        # Inference is computed before transforming the confidence limits.
         if eform:
             beta_display = np.exp(beta)
             se_display = beta_display * se
@@ -421,32 +442,32 @@ class GLMBase:
             ci_low_display = ci_low
             ci_high_display = ci_high
 
-        if vce == "ols":
-            chi2 = 2.0 * (ll_model - ll_null)
+        # Stata uses e(rank) for the model degrees of freedom and does not
+        # report a joint Wald statistic for a rank-deficient sandwich VCE.
+        rank = k
+        if vce != "ols":
+            scale = np.where(se > 0, se, 1.0)
+            rank = int(np.linalg.matrix_rank(cov_beta / np.outer(scale, scale)))
+            if cluster_count is not None:
+                rank = min(rank, cluster_count - 1)
+        df_model = float(max(0, rank - int(self.add_constant)))
+        chi2 = None
+        if vce == "ols" and lr is not None:
+            model_test = "LR chi2"
+            chi2 = max(0.0, lr)
         else:
-            slope_indices = [
-                i for i, name in enumerate(self._coef_names) if name != "_cons"
-            ]
-            beta_slopes = beta[slope_indices]
-            cov_slopes = cov_beta[np.ix_(slope_indices, slope_indices)]
-            try:
-                chi2 = float(
-                    beta_slopes @ np.linalg.solve(cov_slopes, beta_slopes)
-                )
-            except np.linalg.LinAlgError:
-                chi2 = float(beta_slopes @ np.linalg.pinv(cov_slopes) @ beta_slopes)
-        chi2_pvalue = 1.0 - chi2_dist.cdf(chi2, df=df_model) if df_model > 0 else None
-
-        # Deviance
-        try:
-            deviance = self._deviance(y, mu)
-        except NotImplementedError:
-            deviance = None
+            model_test = "Wald chi2"
+            if rank == k and df_model > 0:
+                slopes = [i for i, name in enumerate(self._coef_names) if name != "_cons"]
+                cov_slopes = cov_beta[np.ix_(slopes, slopes)]
+                chi2 = float(beta[slopes] @ np.linalg.solve(cov_slopes, beta[slopes]))
+        chi2_pvalue = float(chi2_dist.sf(chi2, df=df_model)) if chi2 is not None and df_model > 0 else None
 
         # Build result
         result = ResultSchema()
         result.model = ModelInfo(
-            family_metadata={"confidence_level": 100 * (1 - alpha)},
+            family_metadata={"confidence_level": 100 * (1 - alpha), "eform": bool(eform)},
+            weight_type="aweight" if self._weights is not None else None,
             command=self._stata_command,
             estimator_family=self._estimator_family,
             dependent_variable=self.y,
@@ -464,13 +485,13 @@ class GLMBase:
         result.fit = FitInfo(
             df_model=df_model,
             df_resid=df_resid,
-            rank=k,
+            rank=rank,
             ll=ll_model,
             pseudo_r2=pseudo_r2,
             f_stat=chi2,
             f_pvalue=chi2_pvalue,
             deviance=deviance,
-            model_test="Wald chi2",
+            model_test=model_test,
             model_stat=chi2,
             model_df_num=df_model,
             model_pvalue=chi2_pvalue,
@@ -496,8 +517,8 @@ class GLMBase:
         warnings = []
         if self._collinear_dropped:
             warnings.append(f"Collinear variables dropped: {', '.join(self._collinear_dropped)}")
-        if not converged:
-            warnings.append("IRLS did not converge")
+        if rank < k:
+            warnings.append("Rank-deficient covariance matrix: joint Wald test unavailable")
         result.diagnostics = DiagnosticsInfo(
             cluster_count=cluster_count,
             warnings=warnings,
@@ -515,14 +536,14 @@ class GLMBase:
         self._mu = mu
         self._eta = eta
         self._result = result
-        result._model = self
+        result._attach_model(self)
 
         result.validate()
         return result
 
-    def predict(self, type: str = "xb", newdata: Optional[pd.DataFrame] = None) -> np.ndarray:
+    def predict(self, type: str = "xb", newdata: pd.DataFrame | None = None) -> np.ndarray:
         """Generate predictions after fitting."""
-        if not self._is_fitted:
+        if self._beta is None or self._eta is None:
             raise ValueError("Model has not been fitted. Call fit() first.")
         if type not in ("xb", "pr", "mu"):
             raise ValueError(f"type='{type}' not supported for {self.__class__.__name__}. Use 'xb', 'pr', or 'mu'.")
@@ -531,7 +552,7 @@ class GLMBase:
             df = newdata[self.x].copy()
             if self.add_constant:
                 df["_cons"] = 1.0
-            X = df.values.astype(np.float64)
+            X = df.to_numpy(dtype=np.float64, na_value=np.nan)
             beta = np.zeros(X.shape[1])
             for i, name in enumerate((self.x + ["_cons"]) if self.add_constant else self.x):
                 if name in self._coef_names:
@@ -541,72 +562,37 @@ class GLMBase:
             eta = self._eta
 
         if type == "xb":
-            return eta
+            return np.asarray(eta).copy()
+        if newdata is None and self._mu is not None:
+            return self._mu.copy()
         return self._link_inv(eta)
 
     def margins(self, type: str = "dydx") -> SimpleNamespace:
         """Compute marginal effects."""
-        if not self._is_fitted:
+        if self._beta is None or self._cov_beta is None or self._design_matrix is None or self._result is None:
             raise ValueError("Model has not been fitted. Call fit() first.")
         if type not in ("dydx", "atmeans"):
             raise ValueError("margins type must be 'dydx' or 'atmeans'")
-        if self._unsupported_factor_margins:
-            raise NotImplementedError(
-                "margins with factor-variable interactions is not supported"
-            )
-        from stataflow.postestimation import (
-            margins_ame_logit, margins_mem_logit,
-            margins_ame_probit, margins_mem_probit,
-            margins_ame_poisson, margins_mem_poisson,
-            apply_discrete_changes,
-            _build_margins_result,
-        )
+        from stataflow.postestimation import _build_margins_result, _glm_margins
 
-        X = self._design_matrix
-        if self.__class__.__name__ == "Logit":
-            if type == "dydx":
-                effects, J = margins_ame_logit(self._beta, X)
-            else:
-                effects, J = margins_mem_logit(self._beta, X)
-        elif self.__class__.__name__ == "Probit":
-            if type == "dydx":
-                effects, J = margins_ame_probit(self._beta, X)
-            else:
-                effects, J = margins_mem_probit(self._beta, X)
-        elif self.__class__.__name__ == "Poisson":
-            if type == "dydx":
-                effects, J = margins_ame_poisson(self._beta, X)
-            else:
-                effects, J = margins_mem_poisson(self._beta, X)
-        else:
-            raise ValueError(f"margins not supported for {self.__class__.__name__}")
-
-        discrete_indices = [
-            index for index, name in enumerate(self._coef_names)
-            if name in self._discrete_vars
-        ]
-        if self.__class__.__name__ == "Logit":
-            inverse_link = lambda eta: 1.0 / (1.0 + np.exp(-eta))
-            inverse_link_derivative = lambda eta: inverse_link(eta) * (1.0 - inverse_link(eta))
-        elif self.__class__.__name__ == "Probit":
-            inverse_link = norm_dist.cdf
-            inverse_link_derivative = norm_dist.pdf
-        else:
-            inverse_link = np.exp
-            inverse_link_derivative = np.exp
-        effects, J = apply_discrete_changes(
+        effects, jacobian, names = _glm_margins(
             self._beta,
-            X,
-            effects,
-            J,
-            discrete_indices,
-            inverse_link,
-            inverse_link_derivative,
+            self._design_matrix,
+            self._stata_command,
+            self._coef_names,
+            self._factor_groups,
+            self._discrete_vars,
             atmeans=type == "atmeans",
+            weights=self._weights,
         )
-
         return _build_margins_result(
-            effects, J, self._cov_beta, self._coef_names, self._result.sample.nobs
+            effects,
+            jacobian,
+            self._cov_beta,
+            names,
+            self._result.sample.nobs,
+            data=self.data,
+            sample=self._sample_mask,
         )
 
 
@@ -617,39 +603,18 @@ class Logit(GLMBase):
     _estimator_family = "logit"
 
     def _link_inv(self, eta: np.ndarray) -> np.ndarray:
-        return 1.0 / (1.0 + np.exp(-eta))
+        return np.asarray(expit(eta))
 
     def _link_deriv(self, eta: np.ndarray, mu: np.ndarray) -> np.ndarray:
         # g'(mu) = 1 / (mu * (1 - mu))
         # For logit, this equals 1 / (Lambda(eta) * (1 - Lambda(eta)))
-        return 1.0 / (mu * (1.0 - mu))
+        return np.asarray(1.0 / self._variance(mu))
 
     def _variance(self, mu: np.ndarray) -> np.ndarray:
-        return mu * (1.0 - mu)
+        return np.asarray(np.maximum(mu * (1.0 - mu), 1e-15))
 
-    def _loglik(self, y: np.ndarray, mu: np.ndarray) -> float:
-        # ll = sum(y * log(mu) + (1-y) * log(1-mu))
-        mu = np.clip(mu, 1e-15, 1 - 1e-15)
-        return float(np.sum(y * np.log(mu) + (1.0 - y) * np.log(1.0 - mu)))
-
-    def _deviance(self, y: np.ndarray, mu: np.ndarray) -> float:
-        mu = np.clip(mu, 1e-15, 1 - 1e-15)
-        term = np.zeros_like(y, dtype=np.float64)
-        y1 = y == 1
-        y0 = y == 0
-        mask = ~y1 & ~y0
-        term[y1] = -np.log(mu[y1])
-        term[y0] = -np.log(1.0 - mu[y0])
-        term[mask] = y[mask] * np.log(y[mask] / mu[mask]) + (1.0 - y[mask]) * np.log((1.0 - y[mask]) / (1.0 - mu[mask]))
-        return float(2.0 * np.sum(term))
-
-    def _null_loglik(self, y: np.ndarray) -> float:
-        n = len(y)
-        n1 = float(np.sum(y))
-        n0 = n - n1
-        if n1 == 0 or n0 == 0:
-            return 0.0
-        return n1 * np.log(n1 / n) + n0 * np.log(n0 / n)
+    def _loglik(self, y: np.ndarray, eta: np.ndarray, mu: np.ndarray) -> float:
+        return self._weighted_sum(log_expit((2 * y - 1) * eta))
 
 
 class Probit(GLMBase):
@@ -659,106 +624,17 @@ class Probit(GLMBase):
     _estimator_family = "probit"
 
     def _link_inv(self, eta: np.ndarray) -> np.ndarray:
-        from scipy.stats import norm
-        return norm.cdf(eta)
+        return np.asarray(ndtr(eta))
 
-    def _link_deriv(self, eta: np.ndarray, mu: np.ndarray) -> np.ndarray:
-        from scipy.stats import norm
-        phi = norm.pdf(eta)
-        # g'(mu) = 1 / phi(eta)
-        phi = np.clip(phi, 1e-15, np.inf)
-        return 1.0 / phi
+    def _loglik(self, y: np.ndarray, eta: np.ndarray, mu: np.ndarray) -> float:
+        return self._weighted_sum(log_ndtr((2 * y - 1) * eta))
 
-    def _variance(self, mu: np.ndarray) -> np.ndarray:
-        return mu * (1.0 - mu)
-
-    def _loglik(self, y: np.ndarray, mu: np.ndarray) -> float:
-        mu = np.clip(mu, 1e-15, 1 - 1e-15)
-        return float(np.sum(y * np.log(mu) + (1.0 - y) * np.log(1.0 - mu)))
-
-    def _deviance(self, y: np.ndarray, mu: np.ndarray) -> float:
-        raise NotImplementedError
-
-    def _compute_vce(
-        self,
-        X: np.ndarray,
-        y: np.ndarray,
-        mu: np.ndarray,
-        eta: np.ndarray,
-        beta: np.ndarray,
-        vce: str,
-        cluster_arr: Optional[np.ndarray],
-    ) -> tuple[np.ndarray, Optional[int]]:
-        """Compute VCE using observed Hessian for probit to match Stata."""
-        from scipy.stats import norm
-        n, k = X.shape
-
-        def _score(b):
-            et = X @ b
-            m = norm.cdf(et)
-            ph = norm.pdf(et)
-            m = np.clip(m, 1e-15, 1 - 1e-15)
-            return X.T @ (ph * (y - m) / (m * (1 - m)))
-
-        eps = 1e-7
-        H = np.zeros((k, k))
-        for j in range(k):
-            bp = beta.copy()
-            bp[j] += eps
-            bm = beta.copy()
-            bm[j] -= eps
-            H[:, j] = (_score(bp) - _score(bm)) / (2 * eps)
-
-        # Observed information = -H
-        try:
-            cov_bread = np.linalg.inv(-H)
-        except np.linalg.LinAlgError:
-            cov_bread = np.linalg.pinv(-H)
-
-        cluster_count = None
-        phi = norm.pdf(eta)
-        mu_clip = np.clip(mu, 1e-15, 1 - 1e-15)
-
-        if vce == "ols":
-            cov_beta = cov_bread
-        elif vce == "robust":
-            score_i = phi * (y - mu) / (mu_clip * (1 - mu_clip))
-            meat = (X * score_i[:, np.newaxis]).T @ (X * score_i[:, np.newaxis])
-            # Stata MLE robust VCE applies n/(n-1) small-sample correction.
-            # This differs from linear-model HC1 which uses (N-1)/(N-k).
-            n_adj = n / (n - 1) if n > 1 else 1.0
-            cov_beta = n_adj * cov_bread @ meat @ cov_bread
-        elif vce == "cluster":
-            unique_clusters = np.unique(cluster_arr)
-            cluster_count = len(unique_clusters)
-            if cluster_count <= 1:
-                raise ValueError(
-                    f"cluster-robust VCE requires at least 2 clusters, found {cluster_count}"
-                )
-            meat = np.zeros((k, k))
-            for g in unique_clusters:
-                mask_g = cluster_arr == g
-                X_g = X[mask_g]
-                phi_g = phi[mask_g]
-                y_g = y[mask_g]
-                mu_g = mu_clip[mask_g]
-                score_g = X_g.T @ (phi_g * (y_g - mu_g) / (mu_g * (1 - mu_g)))
-                meat += np.outer(score_g, score_g)
-            # MLE cluster VCE uses only G/(G-1) adjustment (Stata convention).
-            g_adj = cluster_count / (cluster_count - 1)
-            cov_beta = g_adj * cov_bread @ meat @ cov_bread
-        else:
-            raise ValueError(f"vce='{vce}' not supported")
-
-        return cov_beta, cluster_count
-
-    def _null_loglik(self, y: np.ndarray) -> float:
-        n = len(y)
-        n1 = float(np.sum(y))
-        n0 = n - n1
-        if n1 == 0 or n0 == 0:
-            return 0.0
-        return n1 * np.log(n1 / n) + n0 * np.log(n0 / n)
+    def _score_information(self, y: np.ndarray, eta: np.ndarray, mu: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Differentiate log Phi(s * eta) without subtracting tail probabilities."""
+        sign = 2 * y - 1
+        t = sign * eta
+        mills = np.exp(-0.5 * t**2 - 0.5 * np.log(2 * np.pi) - log_ndtr(t))
+        return sign * mills, mills * (mills + t)
 
 
 class Poisson(GLMBase):
@@ -768,39 +644,17 @@ class Poisson(GLMBase):
     _estimator_family = "poisson"
 
     def _link_inv(self, eta: np.ndarray) -> np.ndarray:
-        return np.exp(eta)
+        return np.asarray(np.exp(eta))
 
     def _link_deriv(self, eta: np.ndarray, mu: np.ndarray) -> np.ndarray:
-        # g(mu) = log(mu), g'(mu) = 1/mu
-        mu = np.clip(mu, 1e-15, np.inf)
-        return 1.0 / mu
+        return np.asarray(1.0 / mu)
 
     def _variance(self, mu: np.ndarray) -> np.ndarray:
         return mu
 
-    def _loglik(self, y: np.ndarray, mu: np.ndarray) -> float:
-        from scipy.special import gammaln
-        mu = np.clip(mu, 1e-15, np.inf)
-        # ll = sum(y * log(mu) - mu - log(y!))
-        # Stata includes log(y!), so we match it exactly
-        log_y_fact = gammaln(y + 1)
-        return float(np.sum(y * np.log(mu) - mu - log_y_fact))
-
-    def _deviance(self, y: np.ndarray, mu: np.ndarray) -> float:
-        mu = np.clip(mu, 1e-15, np.inf)
-        # D = 2 * sum(y * log(y/mu) - (y - mu))
-        # When y == 0, y*log(y/mu) is treated as 0
-        y_safe = np.where(y == 0, 1e-15, y)
-        term = y_safe * np.log(y_safe / mu) - (y_safe - mu)
-        # Correct the y=0 case: limit of y*log(y) as y->0 is 0, so term should be mu when y=0
-        zero_mask = y == 0
-        term = np.where(zero_mask, mu, term)
-        return float(2.0 * np.sum(term))
+    def _loglik(self, y: np.ndarray, eta: np.ndarray, mu: np.ndarray) -> float:
+        return self._weighted_sum(saturated_loglik(y) - half_deviance(y, mu))
 
     def _null_loglik(self, y: np.ndarray) -> float:
-        from scipy.special import gammaln
-        ybar = np.mean(y)
-        if ybar <= 0:
-            return 0.0
-        # ll_null = sum(y * log(ybar) - ybar - log(y!))
-        return float(np.sum(y * np.log(ybar) - ybar - gammaln(y + 1)))
+        mean = np.average(y, weights=self._weights)
+        return self._weighted_sum(saturated_loglik(y) - half_deviance(y, mean))

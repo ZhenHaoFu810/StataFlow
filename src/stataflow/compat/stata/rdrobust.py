@@ -1,4 +1,4 @@
-"""Stata-compatible wrapper for rdrobust (sharp RD with bandwidth selection and covariates)."""
+"""Stata-compatible local polynomial inference for sharp and fuzzy RD."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def rdrobust(
     **kwargs,
 ) -> ResultSchema:
     """
-    Stata-compatible wrapper for sharp Regression Discontinuity estimation.
+    Fit a sharp or fuzzy regression discontinuity with bias-corrected inference.
 
     Parameters
     ----------
@@ -52,7 +52,7 @@ def rdrobust(
     h : float or tuple[float, float] or None
         Main bandwidth(s). If provided, overrides bwselect.
     b : float or tuple[float, float] or None
-        Bias bandwidth(s). Defaults to h if None.
+        Explicit bias bandwidth(s) require h. With manual h, b defaults to h.
     p : int, default 1
         Polynomial order for point estimation.
     q : int, default 2
@@ -65,7 +65,7 @@ def rdrobust(
     nnmatch : int, default 3
         Minimum neighbors for nn VCE.
     level : int, default 95
-        Confidence level.
+        Confidence level as a percentage.
     bwselect : str or None
         Bandwidth selector. Supported: "mserd", "msesum", "msetwo",
         "msecomb1", "msecomb2", "cerrd", "cersum", "certwo",
@@ -79,13 +79,15 @@ def rdrobust(
     masspoints : str, default "adjust"
         Mass points handling: "adjust", "check", or "off".
     bwcheck : int, default 0
-        Minimum unique observations within bandwidth window.
+        Lower bound on unique running values in the pilot bandwidth steps.
     weights : str or None
-        Frequency weight variable name.
+        Observation weight column. Positive values multiply the kernel in
+        bandwidth selection, estimation, and inference.
     fuzzy : str or None
         Fuzzy RD treatment variable name.
     sharpbw : bool, default False
-        Use sharp bandwidth selection for fuzzy RD.
+        Use sharp bandwidth selection for fuzzy RD. Without this option,
+        supply h unless treatment is constant on at least one side.
     cluster : str or None
         Cluster variable name for vce="cluster" or vce="nncluster".
 

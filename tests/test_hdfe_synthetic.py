@@ -8,34 +8,38 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stataflow.compat.stata import reghdfe, ppmlhdfe, ivreghdfe
-from stataflow.estimators import AbsorbingOLS, PPMLHDFE, IVAbsorbingOLS
+from stataflow.compat.stata import ivreghdfe, ppmlhdfe, reghdfe
+from stataflow.estimators import PPMLHDFE, AbsorbingOLS, IVAbsorbingOLS
 from stataflow.estimators._absorb_spec import AbsorbSpec
 
 
 def _make_reghdfe_data(n=200, seed=42):
     rng = np.random.default_rng(seed)
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-        "firm_id": rng.integers(0, 10, size=n),
-        "year_id": rng.integers(0, 5, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+            "firm_id": rng.integers(0, 10, size=n),
+            "year_id": rng.integers(0, 5, size=n),
+        }
+    )
     return df
 
 
 def _make_ppml_data(n=200, seed=42):
     rng = np.random.default_rng(seed)
     eta = rng.normal(size=n)
-    df = pd.DataFrame({
-        "y": rng.poisson(np.exp(eta)),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-        "firm_id": rng.integers(0, 10, size=n),
-        "year_id": rng.integers(0, 5, size=n),
-        "offset_var": rng.uniform(0.5, 2.0, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.poisson(np.exp(eta)),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+            "firm_id": rng.integers(0, 10, size=n),
+            "year_id": rng.integers(0, 5, size=n),
+            "offset_var": rng.uniform(0.5, 2.0, size=n),
+        }
+    )
     return df
 
 
@@ -46,20 +50,23 @@ def _make_iv_data(n=200, seed=42):
     x2 = 0.5 * z + u + rng.normal(size=n)
     x1 = rng.normal(size=n)
     y = 1.0 + 2.0 * x1 + 3.0 * x2 + u + rng.normal(size=n)
-    df = pd.DataFrame({
-        "y": y,
-        "x1": x1,
-        "x2": x2,
-        "z1": z,
-        "firm_id": rng.integers(0, 10, size=n),
-        "year_id": rng.integers(0, 5, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": y,
+            "x1": x1,
+            "x2": x2,
+            "z1": z,
+            "firm_id": rng.integers(0, 10, size=n),
+            "year_id": rng.integers(0, 5, size=n),
+        }
+    )
     return df
 
 
 # ---------------------------------------------------------------------------
 # reghdfe
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize("vce", ["ols", "robust", "cluster"])
 def test_reghdfe_vce_types(vce):
@@ -88,7 +95,7 @@ def test_reghdfe_robust_se_larger_than_ols():
     df = _make_reghdfe_data()
     res_ols = reghdfe(df, y="y", x=["x1", "x2"], absorb=["firm_id", "year_id"], vce="ols")
     res_rob = reghdfe(df, y="y", x=["x1", "x2"], absorb=["firm_id", "year_id"], vce="robust")
-    for c_ols, c_rob in zip(res_ols.coefficients, res_rob.coefficients):
+    for c_ols, c_rob in zip(res_ols.coefficients, res_rob.coefficients, strict=True):
         if c_ols.name != "_cons":
             assert c_rob.std_err >= c_ols.std_err * 0.5  # loose bound; heteroskedasticity present
 
@@ -96,11 +103,13 @@ def test_reghdfe_robust_se_larger_than_ols():
 def test_reghdfe_singleton_drop_affects_sample():
     """Create data where some FE groups have only 1 observation."""
     rng = np.random.default_rng(7)
-    df = pd.DataFrame({
-        "y": rng.normal(size=20),
-        "x1": rng.normal(size=20),
-        "g1": [0, 0, 1, 1, 2] + [3] * 15,  # group 2 has 1 obs if we subset
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=20),
+            "x1": rng.normal(size=20),
+            "g1": [0, 0, 1, 1, 2] + [3] * 15,  # group 2 has 1 obs if we subset
+        }
+    )
     res = reghdfe(df, y="y", x=["x1"], absorb="g1")
     # Group 2 (single obs) should be dropped
     assert res.sample.nobs < 20
@@ -109,11 +118,13 @@ def test_reghdfe_singleton_drop_affects_sample():
 def test_reghdfe_keepsingletons_preserves_sample():
     """keepsingletons=True should retain singleton observations."""
     rng = np.random.default_rng(7)
-    df = pd.DataFrame({
-        "y": rng.normal(size=20),
-        "x1": rng.normal(size=20),
-        "g1": [0, 0, 1, 1, 2] + [3] * 15,
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=20),
+            "x1": rng.normal(size=20),
+            "g1": [0, 0, 1, 1, 2] + [3] * 15,
+        }
+    )
     res_drop = reghdfe(df, y="y", x=["x1"], absorb="g1")
     res_keep = reghdfe(df, y="y", x=["x1"], absorb="g1", keepsingletons=True)
     assert res_keep.sample.nobs == 20
@@ -159,11 +170,13 @@ def test_reghdfe_predict_xb_excludes_fe_contribution():
 
     # Manual xb from reported coefficients
     n = len(model._dep_var)
-    X_rep = np.column_stack([
-        model._df["x1"].values,
-        model._df["x2"].values,
-        np.ones(n),
-    ])
+    X_rep = np.column_stack(
+        [
+            model._df["x1"].values,
+            model._df["x2"].values,
+            np.ones(n),
+        ]
+    )
     beta_rep = np.array([c.beta for c in result.coefficients])
     manual_xb = X_rep @ beta_rep
     auto_xb = model.predict(type="xb")
@@ -191,13 +204,19 @@ def test_reghdfe_detects_fe_nested_by_values_within_cluster():
     industry = (firm - 1) // 4 + 1
     x = rng.normal(size=len(firm))
     y = 1.0 + 1.5 * x + rng.normal(size=len(firm))
-    df = pd.DataFrame({
-        "firm": firm, "year": year, "industry": industry, "x": x, "y": y,
-    })
+    df = pd.DataFrame(
+        {
+            "firm": firm,
+            "year": year,
+            "industry": industry,
+            "x": x,
+            "y": y,
+        }
+    )
 
-    result = AbsorbingOLS(
-        df, y="y", x=["x"], absorb=["firm", "year"], add_constant=True
-    ).fit(vce="cluster", cluster="industry")
+    result = AbsorbingOLS(df, y="y", x=["x"], absorb=["firm", "year"], add_constant=True).fit(
+        vce="cluster", cluster="industry"
+    )
 
     assert result.fit.df_a == 3
 
@@ -233,9 +252,7 @@ def test_reghdfe_saturated_model_has_missing_adjusted_r2():
     df["x"] = rng.normal(size=len(df))
     df["y"] = 1.0 + 2.0 * df["x"] + rng.normal(scale=0.1, size=len(df))
 
-    result = AbsorbingOLS(
-        df, y="y", x=["x"], absorb=["firm", "year"], add_constant=True
-    ).fit(vce="ols")
+    result = AbsorbingOLS(df, y="y", x=["x"], absorb=["firm", "year"], add_constant=True).fit(vce="ols")
 
     assert result.fit.df_resid == 0
     assert result.fit.r2_adj is None
@@ -245,6 +262,7 @@ def test_reghdfe_saturated_model_has_missing_adjusted_r2():
 # ivreghdfe
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.parametrize("vce", ["ols", "robust", "cluster"])
 def test_ivreghdfe_vce_types(vce):
     df = _make_iv_data()
@@ -252,8 +270,7 @@ def test_ivreghdfe_vce_types(vce):
     if vce == "cluster":
         kwargs["cluster"] = "firm_id"
     res = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb=["firm_id", "year_id"], **kwargs
+        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb=["firm_id", "year_id"], **kwargs
     )
     assert res.model.command == "ivreghdfe"
     assert all(c.std_err > 0 for c in res.coefficients)
@@ -262,15 +279,9 @@ def test_ivreghdfe_vce_types(vce):
 def test_ivreghdfe_single_absorb_command_semantics():
     """ivreghdfe must always report command='ivreghdfe' even with single absorb."""
     df = _make_iv_data()
-    res = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="firm_id"
-    )
+    res = ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="firm_id")
     assert res.model.command == "ivreghdfe"
-    direct = IVAbsorbingOLS(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb=["firm_id"]
-    ).fit()
+    direct = IVAbsorbingOLS(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb=["firm_id"]).fit()
     for c in res.coefficients:
         d = next(dc for dc in direct.coefficients if dc.name == c.name)
         assert np.isclose(c.beta, d.beta, rtol=1e-10)
@@ -279,27 +290,21 @@ def test_ivreghdfe_single_absorb_command_semantics():
 def test_ivreghdfe_robust_se_larger_than_ols():
     df = _make_iv_data()
     res_ols = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb=["firm_id", "year_id"], vce="ols"
+        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb=["firm_id", "year_id"], vce="ols"
     )
     res_rob = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb=["firm_id", "year_id"], vce="robust"
+        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb=["firm_id", "year_id"], vce="robust"
     )
-    for c_ols, c_rob in zip(res_ols.coefficients, res_rob.coefficients):
+    for c_ols, c_rob in zip(res_ols.coefficients, res_rob.coefficients, strict=True):
         assert c_rob.std_err >= c_ols.std_err * 0.5
 
 
 def test_ivreghdfe_noconstant_wrapper():
     """noconstant=True should set has_constant=False in metadata."""
     df = _make_iv_data(n=100, seed=66)
-    res_const = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="firm_id"
-    )
+    res_const = ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="firm_id")
     res_nocons = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="firm_id", noconstant=True
+        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="firm_id", noconstant=True
     )
     # ivreghdfe with absorb never reports _cons regardless of noconstant
     assert res_const.model.has_constant is True
@@ -311,21 +316,17 @@ def test_ivreghdfe_noconstant_wrapper():
 def test_ivreghdfe_keepsingletons_preserves_sample():
     """keepsingletons=True should retain singleton observations."""
     rng = np.random.default_rng(7)
-    df = pd.DataFrame({
-        "y": rng.normal(size=20),
-        "x1": rng.normal(size=20),
-        "x2": rng.normal(size=20),
-        "z1": rng.normal(size=20),
-        "g1": [0, 0, 1, 1, 2] + [3] * 15,
-    })
-    res_drop = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="g1"
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=20),
+            "x1": rng.normal(size=20),
+            "x2": rng.normal(size=20),
+            "z1": rng.normal(size=20),
+            "g1": [0, 0, 1, 1, 2] + [3] * 15,
+        }
     )
-    res_keep = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb="g1", keepsingletons=True
-    )
+    res_drop = ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1")
+    res_keep = ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="g1", keepsingletons=True)
     assert res_keep.sample.nobs == 20
     assert res_drop.sample.nobs < res_keep.sample.nobs
     drop_warnings = " ".join(res_drop.diagnostics.warnings)
@@ -337,10 +338,7 @@ def test_ivreghdfe_keepsingletons_preserves_sample():
 def test_ivreghdfe_predict_types_consistency():
     """Mathematical consistency of predict sub-options."""
     df = _make_iv_data(n=100, seed=55)
-    model = IVAbsorbingOLS(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb=["firm_id", "year_id"]
-    )
+    model = IVAbsorbingOLS(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb=["firm_id", "year_id"])
     model.fit(vce="ols")
 
     y = model._dep_var
@@ -366,6 +364,7 @@ def test_ivreghdfe_predict_types_consistency():
 # ---------------------------------------------------------------------------
 # ppmlhdfe
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize("vce", ["ols", "robust", "cluster"])
 def test_ppmlhdfe_vce_types(vce):
@@ -409,7 +408,7 @@ def test_ppmlhdfe_exposure_positive_check():
     df = _make_ppml_data()
     df.loc[0, "offset_var"] = -1.0
     with pytest.raises(ValueError, match=r"exposure\(\) must be greater than zero"):
-        PPMLHDFE(df, y="y", x=["x1"], absorb=["firm_id"], exposure="offset_var")
+        PPMLHDFE(df, y="y", x=["x1"], absorb=["firm_id"], exposure="offset_var").fit()
 
 
 def test_ppmlhdfe_separation_not_implemented_but_documented():
@@ -464,6 +463,7 @@ def test_ppmlhdfe_predict_residuals():
 # Parameter hard-rejection
 # ---------------------------------------------------------------------------
 
+
 def test_reghdfe_rejects_unsupported_vce():
     df = _make_reghdfe_data()
     with pytest.raises(ValueError, match="vce='driscoll' not supported"):
@@ -473,15 +473,13 @@ def test_reghdfe_rejects_unsupported_vce():
 def test_ivreghdfe_rejects_unsupported_vce():
     df = _make_iv_data()
     with pytest.raises(ValueError, match="vce='driscoll' not supported"):
-        ivreghdfe(
-            df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-            absorb="firm_id", vce="driscoll"
-        )
+        ivreghdfe(df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"], absorb="firm_id", vce="driscoll")
 
 
 # ---------------------------------------------------------------------------
 # DK VCE error-path tests
 # ---------------------------------------------------------------------------
+
 
 def test_dkraay_missing_timevar():
     """vce='dkraay' without timevar should raise ValueError."""
@@ -494,32 +492,33 @@ def test_dkraay_with_cluster():
     """vce='dkraay' with cluster should raise ValueError."""
     df = _make_reghdfe_data()
     with pytest.raises(ValueError, match="cluster is not compatible"):
-        reghdfe(df, y="y", x=["x1"], absorb=["firm_id", "year_id"],
-                vce="dkraay", timevar="year_id", cluster="firm_id")
+        reghdfe(df, y="y", x=["x1"], absorb=["firm_id", "year_id"], vce="dkraay", timevar="year_id", cluster="firm_id")
 
 
 def test_dkraay_invalid_bw_suffix():
     """vce='dkraay_abc' with non-integer bandwidth should raise ValueError."""
     df = _make_reghdfe_data()
     with pytest.raises(ValueError, match="dkraay bandwidth must be an integer"):
-        reghdfe(df, y="y", x=["x1"], absorb=["firm_id", "year_id"],
-                vce="dkraay_abc", timevar="year_id")
+        reghdfe(df, y="y", x=["x1"], absorb=["firm_id", "year_id"], vce="dkraay_abc", timevar="year_id")
 
 
 # ---------------------------------------------------------------------------
 # Multi-FE (3+) support — Package B
 # ---------------------------------------------------------------------------
 
+
 def _make_three_fe_data(n=200, seed=42):
     rng = np.random.default_rng(seed)
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-        "firm_id": rng.integers(0, 8, size=n),
-        "year_id": rng.integers(0, 5, size=n),
-        "industry_id": rng.integers(0, 4, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+            "firm_id": rng.integers(0, 8, size=n),
+            "year_id": rng.integers(0, 5, size=n),
+            "industry_id": rng.integers(0, 4, size=n),
+        }
+    )
     return df
 
 
@@ -530,10 +529,7 @@ def test_reghdfe_three_absorb(vce):
     kwargs = {"vce": vce}
     if vce == "cluster":
         kwargs["cluster"] = "firm_id"
-    res = reghdfe(
-        df, y="y", x=["x1", "x2"],
-        absorb=["firm_id", "year_id", "industry_id"], **kwargs
-    )
+    res = reghdfe(df, y="y", x=["x1", "x2"], absorb=["firm_id", "year_id", "industry_id"], **kwargs)
     assert res.model.command == "reghdfe"
     assert len(res.model.absorb_vars) == 3
     assert all(c.std_err > 0 for c in res.coefficients)
@@ -542,15 +538,8 @@ def test_reghdfe_three_absorb(vce):
 def test_reghdfe_three_absorb_noconstant():
     """3 FE noconstant should produce identical fit to constant version."""
     df = _make_three_fe_data(n=100, seed=55)
-    res_const = reghdfe(
-        df, y="y", x=["x1"],
-        absorb=["firm_id", "year_id", "industry_id"], vce="ols"
-    )
-    res_nocons = reghdfe(
-        df, y="y", x=["x1"],
-        absorb=["firm_id", "year_id", "industry_id"],
-        vce="ols", noconstant=True
-    )
+    res_const = reghdfe(df, y="y", x=["x1"], absorb=["firm_id", "year_id", "industry_id"], vce="ols")
+    res_nocons = reghdfe(df, y="y", x=["x1"], absorb=["firm_id", "year_id", "industry_id"], vce="ols", noconstant=True)
     # RSS should be identical (same model span)
     assert np.isclose(res_const.fit.rss, res_nocons.fit.rss, rtol=1e-10)
     assert "_cons" in [c.name for c in res_const.coefficients]
@@ -560,10 +549,7 @@ def test_reghdfe_three_absorb_noconstant():
 def test_reghdfe_three_absorb_df_a():
     """df_a for 3 FEs should equal sum(levels) - (n_fes - 1)."""
     df = _make_three_fe_data(n=100, seed=66)
-    res = reghdfe(
-        df, y="y", x=["x1"],
-        absorb=["firm_id", "year_id", "industry_id"], vce="ols"
-    )
+    res = reghdfe(df, y="y", x=["x1"], absorb=["firm_id", "year_id", "industry_id"], vce="ols")
     # firm_id: 8 levels, year_id: 5 levels, industry_id: 4 levels
     expected_df_a = 8 + 5 + 4 - (3 - 1)
     assert res.fit.df_a == expected_df_a
@@ -572,10 +558,7 @@ def test_reghdfe_three_absorb_df_a():
 def test_reghdfe_three_absorb_predict_consistency():
     """predict types should remain mathematically consistent with 3 FEs."""
     df = _make_three_fe_data(n=100, seed=77)
-    model = AbsorbingOLS(
-        df, y="y", x=["x1", "x2"],
-        absorb=["firm_id", "year_id", "industry_id"]
-    )
+    model = AbsorbingOLS(df, y="y", x=["x1", "x2"], absorb=["firm_id", "year_id", "industry_id"])
     model.fit(vce="ols")
 
     y = model._dep_var
@@ -600,15 +583,25 @@ def test_ivreghdfe_three_absorb():
     x2 = 0.5 * z + u + rng.normal(size=n)
     x1 = rng.normal(size=n)
     y = 1.0 + 2.0 * x1 + 3.0 * x2 + u + rng.normal(size=n)
-    df = pd.DataFrame({
-        "y": y, "x1": x1, "x2": x2, "z1": z,
-        "firm_id": rng.integers(0, 8, size=n),
-        "year_id": rng.integers(0, 5, size=n),
-        "industry_id": rng.integers(0, 4, size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": y,
+            "x1": x1,
+            "x2": x2,
+            "z1": z,
+            "firm_id": rng.integers(0, 8, size=n),
+            "year_id": rng.integers(0, 5, size=n),
+            "industry_id": rng.integers(0, 4, size=n),
+        }
+    )
     res = ivreghdfe(
-        df, y="y", x_exog=["x1"], x_endog=["x2"], instruments=["z1"],
-        absorb=["firm_id", "year_id", "industry_id"], vce="robust"
+        df,
+        y="y",
+        x_exog=["x1"],
+        x_endog=["x2"],
+        instruments=["z1"],
+        absorb=["firm_id", "year_id", "industry_id"],
+        vce="robust",
     )
     assert res.model.command == "ivreghdfe"
     assert len(res.model.absorb_vars) == 3
@@ -620,18 +613,17 @@ def test_ppmlhdfe_three_absorb():
     rng = np.random.default_rng(42)
     n = 200
     eta = rng.normal(size=n)
-    df = pd.DataFrame({
-        "y": rng.poisson(np.exp(eta)),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-        "firm_id": rng.integers(0, 8, size=n),
-        "year_id": rng.integers(0, 5, size=n),
-        "industry_id": rng.integers(0, 4, size=n),
-    })
-    res = ppmlhdfe(
-        df, y="y", x=["x1", "x2"],
-        absorb=["firm_id", "year_id", "industry_id"], vce="robust"
+    df = pd.DataFrame(
+        {
+            "y": rng.poisson(np.exp(eta)),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+            "firm_id": rng.integers(0, 8, size=n),
+            "year_id": rng.integers(0, 5, size=n),
+            "industry_id": rng.integers(0, 4, size=n),
+        }
     )
+    res = ppmlhdfe(df, y="y", x=["x1", "x2"], absorb=["firm_id", "year_id", "industry_id"], vce="robust")
     assert res.model.command == "ppmlhdfe"
     assert len(res.model.absorb_vars) == 3
     assert all(c.std_err > 0 for c in res.coefficients)

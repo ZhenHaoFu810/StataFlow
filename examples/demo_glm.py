@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+
 from stataflow.compat.stata import logit, poisson, probit
 
 # Synthetic data
@@ -14,12 +15,14 @@ latent = -0.5 + 0.9 * x1 + 0.5 * x2
 y_binary = (latent + rng.normal(0, 1, n) > 0).astype(int)
 y_count = rng.poisson(np.exp(0.2 + 0.4 * x1 - 0.2 * x2))
 
-df = pd.DataFrame({
-    "y_binary": y_binary,
-    "y_count": y_count,
-    "x1": x1,
-    "x2": x2,
-})
+df = pd.DataFrame(
+    {
+        "y_binary": y_binary,
+        "y_count": y_count,
+        "x1": x1,
+        "x2": x2,
+    }
+)
 
 # Logit with robust SE
 print("logit, vce(robust)")

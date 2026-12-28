@@ -8,14 +8,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
 import stataflow.stata_runner.runner as runner_module
 from stataflow.stata_runner.runner import (
+    DEFAULT_STATA_PATH,
     StataRunner,
     find_stata_executable,
-    DEFAULT_STATA_PATH,
 )
-from tests.stata_validation.test_utils import parse_stata_major_version, tolerance_close
 from tests.stata_validation import test_utils as validation
+from tests.stata_validation.test_utils import parse_stata_major_version, tolerance_close
 
 
 def test_family_runners_cover_every_collected_stata_case_once():
@@ -81,17 +82,20 @@ def test_parse_stata_major_version():
 
 
 def test_validation_relative_deviation_uses_documented_denominator():
-    """Published validation uses max(abs(Stata), 1e-15), not an additive floor."""
+    """Strict comparisons use the actual Stata value, including very small tails."""
     passed, message = tolerance_close(1.5e-15, 0.5e-15, rtol=0.8, atol=0.0)
 
     assert passed is False
-    assert "rel_diff=1.00e+00" in message
+    assert "rel_diff=2.00e+00" in message
 
 
-@pytest.mark.parametrize("log,success", [
-    ('. display "CASE_DONE"\nend of do-file', True),
-    ('CASE_DONE\ncommand failed\nr(198);', False),
-])
+@pytest.mark.parametrize(
+    "log,success",
+    [
+        ('. display "CASE_DONE"\nend of do-file', True),
+        ("CASE_DONE\ncommand failed\nr(198);", False),
+    ],
+)
 def test_validation_requires_executed_marker_and_clean_exit(monkeypatch, tmp_path, log, success):
     """A do-file echo or a later Stata error cannot certify a case."""
     result = SimpleNamespace(exit_code=0, succeeded=success, error_message="case failed", output_content=log)
@@ -112,7 +116,7 @@ def test_stata_runner_init():
     """Test StataRunner initialization."""
     runner = StataRunner()
     assert runner.stata_path is None
-    
+
     runner2 = StataRunner(stata_path="/custom/path/stata.exe")
     assert runner2.stata_path == "/custom/path/stata.exe"
 
@@ -131,7 +135,7 @@ def test_stata_runner_generate_min_do():
     """Test generating minimal .do file."""
     runner = StataRunner()
     do_content = runner.generate_min_do()
-    
+
     assert isinstance(do_content, str)
     assert "regress" in do_content
     assert "clear all" in do_content
@@ -182,6 +186,7 @@ def test_stata_runner_resolves_relative_output_dir(monkeypatch, tmp_path):
 @pytest.mark.parametrize("log", [None, "   \n"])
 def test_unavailable_batch_log_is_an_unverified_run(monkeypatch, tmp_path, log):
     """An empty or absent log cannot verify a do-file even when Stata exits zero."""
+
     def finish_process(command, **kwargs):
         if log is not None:
             (Path(kwargs["cwd"]) / command[-1]).with_suffix(".log").write_text(log, encoding="utf-8")
@@ -222,7 +227,7 @@ def test_stata_runner_reports_terminal_stata_error():
     """A Stata runtime error must be visible independently of the OS code."""
     runner = StataRunner()
     try:
-        runner.resolved_stata_path
+        _ = runner.resolved_stata_path
     except FileNotFoundError:
         pytest.skip("Stata executable not found on this machine")
 
@@ -242,7 +247,7 @@ def test_stata_runner_can_raise_on_terminal_stata_error():
     """Callers may request an exception for a terminal Stata return code."""
     runner = StataRunner()
     try:
-        runner.resolved_stata_path
+        _ = runner.resolved_stata_path
     except FileNotFoundError:
         pytest.skip("Stata executable not found on this machine")
 
@@ -257,16 +262,16 @@ def test_stata_runner_can_raise_on_terminal_stata_error():
 def test_stata_runner_run_min_do():
     """Test running minimal .do file through Stata."""
     runner = StataRunner()
-    
+
     try:
         # Verify Stata can be found
-        runner.resolved_stata_path
+        _ = runner.resolved_stata_path
     except FileNotFoundError:
         pytest.skip("Stata executable not found on this machine")
-    
+
     do_content = runner.generate_min_do()
     result = runner.run_do_file(do_content)
-    
+
     # Stata should have executed (exit code 0 means success)
     # Note: On Windows, Stata might return 0 even with display output
     assert result.exit_code == 0, f"Stata failed with: {result.error_message}"
@@ -276,12 +281,12 @@ def test_stata_runner_run_min_do():
 def test_stata_runner_run_custom_do():
     """Test running custom .do content."""
     runner = StataRunner()
-    
+
     try:
-        runner.resolved_stata_path
+        _ = runner.resolved_stata_path
     except FileNotFoundError:
         pytest.skip("Stata executable not found on this machine")
-    
+
     # Simple .do file that creates and exports data
     do_content = """
 clear all
@@ -291,6 +296,6 @@ gen x = _n
 gen y = 2 * x + 1
 display "Custom do file executed successfully"
 """
-    
+
     result = runner.run_do_file(do_content)
     assert result.exit_code == 0, f"Stata failed with: {result.error_message}"

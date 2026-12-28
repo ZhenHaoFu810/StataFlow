@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+
 from stataflow.compat.stata import ppmlhdfe
 
 # Synthetic count panel data
@@ -20,13 +21,15 @@ x1 = rng.normal(0, 1, n)
 log_mu = fe_u + fe_t + 0.3 * x1
 y = rng.poisson(np.exp(log_mu))
 
-df = pd.DataFrame({
-    "y": y,
-    "x1": x1,
-    "unit_id": units,
-    "period": periods,
-    "cluster_id": np.repeat(rng.integers(1, 11, size=n_units), n_periods),
-})
+df = pd.DataFrame(
+    {
+        "y": y,
+        "x1": x1,
+        "unit_id": units,
+        "period": periods,
+        "cluster_id": np.repeat(rng.integers(1, 11, size=n_units), n_periods),
+    }
+)
 
 result = ppmlhdfe(
     df,

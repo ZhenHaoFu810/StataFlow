@@ -18,18 +18,14 @@
 
 StataFlow 让研究者在 Python 中使用熟悉的 Stata 命令拟合模型，查看系数、标准误和进入估计的观测。项目覆盖 14 个估计命令，已在合成数据和公开真实数据上按文档所列的选项组合与 Stata 17 逐字段对照。
 
-## 功能概览
+## 升级到 1.5.0
 
-- **14 个估计命令**：`regress`、`xtreg_fe`、`areg`、`reghdfe`、`ivregress_2sls`、`ivreghdfe`、`logit`、`probit`、`poisson`、`ppmlhdfe`、`did_imputation`、`eventstudyinteract`、`csdid`、`rdrobust`。另行导出的 `rdplot` 是辅助工具，不计入估计命令数。
-- **双层 API**：Stata 兼容命令层（`stataflow.compat.stata`）和 Python 原生估计器层（`stataflow.estimators`）。
-- **命令感知的 Stata 风格输出**：`result.display()` 自动展示当前命令适用的
-  完整结果、拟合统计量和诊断信息；Notebook 使用同一份数据生成安全 HTML。
-- **高维固定效应**：支持多固定效应吸收、singleton 处理、个体斜率、聚类 VCE 和大规模 FE 场景。
-- **工具变量模型**：支持 2SLS、GMM2S、LIML、Fuller/k-class、一阶段诊断、弱工具变量检验和过度识别检验。
-- **二元、计数和 PPML 模型**：支持 Logit、Probit、Poisson、PPML-HDFE 及常用稳健/聚类协方差估计。
-- **因果推断**：支持 BJS DID imputation、Sun-Abraham event study、Callaway-Sant'Anna DID 和 sharp/fuzzy RD。
-- **Stata 语法子集**：支持 factor variables、按命令列明的 analytic weights、多固定效应和常用 VCE；不支持的参数会显式报错，不会静默忽略。
-- **验证优先**：每个公开能力都在已记录的支持范围内经过 Stata 字段级验证。
+如果分析涉及分类变量缺失、分组斜率、聚类推断、工具变量、DID 或断点带宽选择，请从原始数据重新估计。部分修正会改变入样观测、系数方向或显著性。[迁移说明](CHANGELOG.md#150---2026-12-28) · [统计口径](docs/adr/ADR-0009-estimation-and-results.md)
+
+- 查看原始行位置、系数名称、完整协方差矩阵和各模型的诊断项。
+- 使用加权交替投影估计高维固定效应模型。[查看十组性能对比](docs/validation/performance-1.5.0.md)。
+- 在支持的拟合结果上直接计算预测值和边际效应。导出 JSON 时，无法报告的推断数值以 `null` 表示。
+- 用固定种子的模拟数据和公开数据复核 Stata 17 返回值。[已知限制](docs/release/known-issues.md)列出了需要留意的数值差异和暂未支持的选项。
 
 ## 安装
 
@@ -39,13 +35,17 @@ StataFlow 需要 Python 3.10 或更高版本。模型在 Python 中运行，无�
 python -m pip install StataFlow
 ```
 
-要运行 1.4.0 的示例和测试，请进入 1.4.0 源码中含 `pyproject.toml` 的目录，用以下命令安装。
+运行依赖为 NumPy、pandas 和 SciPy。已有环境若使用 NumPy 2，请搭配兼容的 pandas 版本，例如 2.3.3。使用 pandas 2.0.0 复现旧研究时，可以采用已验证的 NumPy 1.24.0 环境。[安装问题排查](docs/release/known-issues.md#installing-in-an-existing-environment)
+
+要使用完整示例和验证数据，请下载对应版本的 Git 标签，在含 `pyproject.toml` 的目录运行以下命令。
 
 ```bash
 python -m pip install -e ".[dev]"
 ```
 
-**从 1.3.1 迁移。** 1.4.0 的 `did_imputation` 默认要求每项效应的处理组有效样本量达到 30。等权时，有效样本量等于可作反事实插补的处理组观测数。权重不等时，即使有超过 30 条观测，权重集中在少数观测上也可能使有效样本量低于 30。传入 `minn=0` 可关闭筛选，也可传入正整数自定门槛。两种设置都使用修正后的标准误和协方差。本版还修正了 PPML 估计样本筛选和含单位特定斜率的 BJS 置信区间。[1.4.0 更新记录](CHANGELOG.md#140---2026-12-02) · [有效样本规则](docs/adr/ADR-0007-did-imputation-effective-sample.md)
+**加权 DID 迁移提示**　`did_imputation` 默认将各期处理观测合并估计。逐期分析需要显式传 `allhorizons=True`，按 `tau0`、`tau1` 等名称提取效应。[权重与分组规则](docs/adr/ADR-0010-did-imputation-targets.md)
+
+从 1.3.1 或更早版本升级时，请留意 `did_imputation` 自 1.4.0 起默认要求每项效应的处理组有效样本量达到 30。调整 `minn` 前请先查看[有效样本规则](docs/adr/ADR-0007-did-imputation-effective-sample.md)。
 
 ## 快速开始
 
@@ -86,6 +86,11 @@ result.display(detail="compact")        # 精简模式
 result.display(show_ci=False)           # 隐藏置信区间
 text = result.summary(width=100)        # 返回同一张纯文本结果表
 html = result.to_html()                 # 用于报告或 Notebook 的安全 HTML
+used = df.loc[result.sample.sample_mask]
+fitted = result.predict()
+effects = result.margins()
+print(effects.params, effects.bse)
+payload = result.to_json()
 ```
 
 ## 支持的模型
@@ -103,35 +108,17 @@ html = result.to_html()                 # 用于报告或 Notebook 的安全 HTM
 
 ## 验证状态
 
-2026 年 12 月 2 日，1.4.0 的 **559/559** 项常规测试和 **20/20** 项 Stata 17 现场对照全部通过，覆盖 14 个估计命令。9 个示例均在 Windows、Python 3.11.7 环境中运行通过。验证报告还记录了 Stata 求解精度对 EZUNEM 数据中近零置信区间端点的影响。[验证方法、精度边界与复跑步骤](docs/validation/README.zh-CN.md)
+1.5.0 通过了 1,220 项常规测试和 122 项 Stata 17 现场用例。现场记录的 71,422 次数值比较中，最大相对误差为 `9.456e-7`。在 EZUNEM 案例中，改变城市排序后，CSDID 的估计值和标准误都保持不变。
 
-下表保留 2026 年 7 月发行时的系数与标准误验证快照。
-
-相对偏差定义为
-`|Python - Stata| / max(|Stata|, 1e-15)`。
-
-| 命令族 | 覆盖命令 | Stata 17 对照 | 最大系数偏差 | 最大标准误偏差 |
-|---|---|---:|---:|---:|
-| 线性 / 固定效应 | `regress`、`areg`、`xtreg_fe`、`reghdfe` | 18/18 | 2.48e-7 | 2.25e-7 |
-| 工具变量 | `ivregress_2sls`、`ivreghdfe` | 5/5 | 1.16e-8 | 3.74e-8 |
-| 二元 / 计数 | `logit`、`probit`、`poisson`、`ppmlhdfe` | 12/12 | 1.33e-7 | 8.42e-8 |
-| DID | `did_imputation`、`csdid`、`eventstudyinteract` | 2/2 + 1 项功能检查 | 8.13e-8 | 5.13e-8 |
-| RD | `rdrobust` | 3/3 | 9.23e-8 | 2.96e-8 |
-| **合计** | **14 个公开估计命令** | **40/40** | **2.48e-7** | **2.25e-7** |
-
-2026 年 7 月发行时，本地 Stata 验证为 `856 passed, 12 skipped`，公开套件通过
-`10/10` 个用例。历史数值存储在
-[`evidence-summary.json`](research/results/validation/evidence-summary.json) 中。
-上述最大偏差仅适用于 2026 年 7 月冻结的发布验证快照。已记录的数值差异及
-不在该聚合范围内的路径见[已知问题](docs/release/known-issues.md)。
+[1.5.0 验证报告](docs/validation/README.zh-CN.md)列出了常规测试、Stata 17 逐项对照和复跑设置，也记录了接近零的 DID 数值在不同求解精度下的偏差。一项现场用例可以包含多个模型、逐行样本标记和完整协方差矩阵。验证结论仅适用于用例中实际比较的数据、选项和字段。
 
 ## 文档
 
 - [User Guide](docs/USER_GUIDE.md)（[中文](docs/USER_GUIDE.zh-CN.md)）
 - [Cookbook](docs/cookbook.md)（[中文](docs/cookbook.zh-CN.md)）
 - [Examples](examples/) — 九个确定性 demo 脚本，覆盖全部 14 个公开命令；无需网络或本地 Stata
-- [验证证据（JSON）](research/results/validation/evidence-summary.json)
-- [验证证据（可读版）](research/results/validation/evidence-summary.md)
+- [本版验收记录（JSON）](research/results/validation/release-1.5.0.json) · [复跑步骤](docs/validation/reproducible-validation.md)
+- [软件引用信息](CITATION.cff)。使用时也请引用所采用的方法和数据来源。
 - [Changelog](CHANGELOG.md)
 
 ## 运行测试
@@ -141,7 +128,7 @@ html = result.to_html()                 # 用于报告或 Notebook 的安全 HTM
 python -m pytest tests/ -v --ignore=tests/stata_validation
 
 # 可复现 Stata 验证用例（需要本地 Stata 17）
-python -m pytest tests/stata_validation/ -v -s
+python scripts/validation/run_validation_all.py --strict
 ```
 
 ## 社区

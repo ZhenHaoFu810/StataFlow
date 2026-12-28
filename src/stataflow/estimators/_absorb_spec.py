@@ -18,6 +18,7 @@ class AbsorbSpec:
     has_intercept : bool
         Whether to absorb an intercept (group mean) in addition to slopes.
     """
+
     var: str
     slopes: list[str]
     has_intercept: bool = True

@@ -1,5 +1,7 @@
 # `did_imputation` 其他选项研究档案
 
+本页保留社区命令选项的研究笔记。当前 Python 入口及其已验证组合见[支持矩阵](../command-support-matrix/did-imputation.md)。加权事件研究请显式指定 `allhorizons=True`，并核对 `minn` 的[有效样本规则](../adr/ADR-0007-did-imputation-effective-sample.md)。
+
 ## 命令定位
 
 - 命令族：`DID / Event Study Extensions`

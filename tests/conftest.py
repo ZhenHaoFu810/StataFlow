@@ -2,8 +2,9 @@
 Pytest configuration and common fixtures for StataFlow tests.
 """
 
-import pytest
 from pathlib import Path
+
+import pytest
 
 # Project root
 PROJECT_ROOT = Path(__file__).parent.parent

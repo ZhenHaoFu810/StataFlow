@@ -6,7 +6,6 @@ import pytest
 from stataflow.compat import stata
 from tests.test_compat_stata_iv import _make_iv_data
 
-
 _LINEAR = [
     (stata.regress, {"x": ["x1"]}),
     (stata.xtreg_fe, {"x": ["x1"], "fe": "g1"}),
@@ -56,18 +55,21 @@ def test_iv_option_error_identifies_the_command_called():
         stata.ivregress_2sls(_make_iv_data(), "y", **_IV, orthog=True)
 
 
-@pytest.mark.parametrize(("command", "arguments"), [
-    *_INLINE_CLUSTER,
-    (stata.logit, {"x": ["x1"]}),
-    (stata.probit, {"x": ["x1"]}),
-    (stata.poisson, {"x": ["x1"]}),
-    (stata.ppmlhdfe, {"x": ["x1"], "absorb": "g1"}),
-    (stata.did_imputation, {"id": "g1", "time": "year", "first_treat": "start"}),
-    (stata.csdid, {"id": "g1", "time": "year", "first_treat": "start"}),
-    (stata.eventstudyinteract, {"cohort": "start", "control_cohort": "never", "absorb": ["g1"]}),
-    (stata.rdrobust, {"x": "x1"}),
-    (stata.rdplot, {"x": "x1"}),
-])
+@pytest.mark.parametrize(
+    ("command", "arguments"),
+    [
+        *_INLINE_CLUSTER,
+        (stata.logit, {"x": ["x1"]}),
+        (stata.probit, {"x": ["x1"]}),
+        (stata.poisson, {"x": ["x1"]}),
+        (stata.ppmlhdfe, {"x": ["x1"], "absorb": "g1"}),
+        (stata.did_imputation, {"id": "g1", "time": "year", "first_treat": "start"}),
+        (stata.csdid, {"id": "g1", "time": "year", "first_treat": "start"}),
+        (stata.eventstudyinteract, {"cohort": "start", "control_cohort": "never", "absorb": ["g1"]}),
+        (stata.rdrobust, {"x": "x1"}),
+        (stata.rdplot, {"x": "x1"}),
+    ],
+)
 def test_unknown_options_name_the_command_and_all_misspellings(command, arguments):
     with pytest.raises(ValueError, match=rf"Unsupported arguments for {command.__name__}\b.*absorbb.*vcce"):
         command(_make_iv_data(), "y", **arguments, vcce="robust", absorbb="firm")

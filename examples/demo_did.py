@@ -7,6 +7,7 @@ in calendar years, the same units as the time variable.
 
 import numpy as np
 import pandas as pd
+
 from stataflow.compat.stata import csdid, did_imputation, eventstudyinteract
 
 # Synthetic staggered-adoption panel
@@ -32,12 +33,14 @@ fe_t = np.tile(rng.normal(0, 0.5, n_periods), n_units)
 y = fe_u + fe_t + 1.5 * treat.astype(float) + rng.normal(0, 1, n)
 
 # BJS convention: never-treated units have missing first_treat.
-df = pd.DataFrame({
-    "y": y,
-    "id": units,
-    "year": time,
-    "first_treat": first_treat,
-})
+df = pd.DataFrame(
+    {
+        "y": y,
+        "id": units,
+        "year": time,
+        "first_treat": first_treat,
+    }
+)
 
 # BJS imputation estimator with cluster VCE
 print("did_imputation: BJS imputation with cluster VCE")

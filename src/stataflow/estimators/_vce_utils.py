@@ -5,15 +5,51 @@ Used by AbsorbingOLS, IVAbsorbingOLS, and PPMLHDFE.
 Centralized per ADR-0004 to avoid code duplication.
 """
 
-import warnings
+from __future__ import annotations
 
 import numpy as np
-from typing import Optional
+import pandas as pd
+from scipy.linalg.lapack import dpstrf
+
+
+def panel_wald(
+    beta: np.ndarray,
+    cov: np.ndarray,
+    *,
+    native_test: bool = False,
+) -> tuple[float | None, int, int]:
+    """Test all panel slopes, refusing a reduced or indefinite joint test.
+
+    Return the F statistic, covariance rank and number of testable restrictions.
+    Stata 17's built-in postestimation test drops absolute conditional pivots
+    below 1e-19, even if the covariance itself has full correlation rank.
+    reghdfe tests its coefficients before restoring the original units.
+    """
+    positive = np.diag(cov) > 0
+    if not positive.any():
+        return None, 0, 0
+    scale = np.sqrt(np.diag(cov)[positive])
+    correlation = cov[np.ix_(positive, positive)] / np.outer(scale, scale)
+    correlation = (correlation + correlation.T) / 2
+    # Rank is determined in unit-free correlation units. A tiny positive
+    # residual from cancellation in clustered scores cannot support a test.
+    _, _, rank, _ = dpstrf(correlation, tol=1e-9, lower=1)
+    restrictions = rank
+    if native_test:
+        _, _, test_rank, _ = dpstrf(cov, tol=1e-19, lower=1)
+        restrictions = min(rank, test_rank)
+    if restrictions < len(beta):
+        return None, int(rank), int(restrictions)
+    standardized = beta / scale
+    statistic = float(standardized @ np.linalg.solve(correlation, standardized) / len(beta))
+    return statistic, int(rank), int(restrictions)
 
 
 def compute_cluster_meat(
-    X: np.ndarray, residuals: np.ndarray, cluster_arr: np.ndarray,
-    weights: Optional[np.ndarray] = None,
+    X: np.ndarray,
+    residuals: np.ndarray,
+    cluster_arr: np.ndarray,
+    weights: np.ndarray | None = None,
 ) -> tuple[np.ndarray, int]:
     """Compute cluster-robust meat matrix for a single cluster dimension.
 
@@ -23,35 +59,35 @@ def compute_cluster_meat(
 
     Returns (meat, n_clusters).
     """
-    k = X.shape[1]
-    unique_clusters = np.unique(cluster_arr)
-    meat = np.zeros((k, k))
-    if weights is not None:
-        sqrt_w = np.sqrt(weights)
-        r_w = residuals * sqrt_w
-        for g in unique_clusters:
-            mask = cluster_arr == g
-            score_g = X[mask].T @ r_w[mask]
-            meat += np.outer(score_g, score_g)
-    else:
-        for g in unique_clusters:
-            mask = cluster_arr == g
-            score_g = X[mask].T @ residuals[mask]
-            meat += np.outer(score_g, score_g)
-    return meat, len(unique_clusters)
+    codes, labels = pd.factorize(cluster_arr, sort=False)
+    groups = len(labels)
+    # Sum each score column once, instead of scanning all N rows per cluster.
+    # One temporary column keeps additional memory at O(N + groups * k).
+    errors = residuals if weights is None else residuals * np.sqrt(weights)
+    scores = np.empty((groups, X.shape[1]), dtype=np.float64)
+    for j in range(X.shape[1]):
+        scores[:, j] = np.bincount(codes, weights=X[:, j] * errors, minlength=groups)
+    return scores.T @ scores, groups
+
+
+def cluster_intersection(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """Encode observed pairs without forming a Cartesian product or joining strings."""
+    left, _ = pd.factorize(first, sort=False)
+    right, levels = pd.factorize(second, sort=False)
+    return np.asarray(left, dtype=np.int64) * len(levels) + np.asarray(right, dtype=np.int64)
 
 
 def fix_psd(mat: np.ndarray) -> np.ndarray:
     """Fix non-PSD matrix by eigenvalue truncation (set negative eigenvalues to 0)."""
     eigvals, eigvecs = np.linalg.eigh(mat)
     eigvals = np.maximum(eigvals, 0.0)
-    return eigvecs @ np.diag(eigvals) @ eigvecs.T
+    return np.asarray((eigvecs * eigvals) @ eigvecs.T)
 
 
 def fix_psd_reghdfe(
     mat: np.ndarray,
     constant_index: int | None = -1,
-    coefficient_scales: Optional[np.ndarray] = None,
+    coefficient_scales: np.ndarray | None = None,
 ) -> np.ndarray:
     """Apply reghdfe's Cameron-Gelbach-Miller PSD correction.
 
@@ -91,7 +127,7 @@ def fix_psd_reghdfe(
     slope_block = mat[np.ix_(index, index)]
 
     if np.min(np.linalg.eigvalsh(mat)) >= 0:
-        return mat if scales is None else mat / np.outer(scales, scales)
+        return np.asarray(mat if scales is None else mat / np.outer(scales, scales))
 
     fixed = fix_psd(mat)
     if slope_block.size:
@@ -99,7 +135,7 @@ def fix_psd_reghdfe(
             slope_block = fix_psd(slope_block)
         fixed[np.ix_(index, index)] = slope_block
     fixed = 0.5 * (fixed + fixed.T)
-    return fixed if scales is None else fixed / np.outer(scales, scales)
+    return np.asarray(fixed if scales is None else fixed / np.outer(scales, scales))
 
 
 def compute_multiway_cluster_vce(
@@ -110,7 +146,7 @@ def compute_multiway_cluster_vce(
     k_eff: int,
     n: int,
     small_sample_adjust: bool = True,
-    weights: Optional[np.ndarray] = None,
+    weights: np.ndarray | None = None,
 ) -> tuple[np.ndarray, int]:
     """
     Compute 2-way cluster-robust VCE using Cameron-Gelbach-Miller inclusion-exclusion.
@@ -151,36 +187,18 @@ def compute_multiway_cluster_vce(
         meats.append(meat)
         Gs.append(G)
 
-    # Safe interaction encoding using integer labels to avoid separator
-    # collision (e.g. cluster values that naturally contain "__").
-    seen = {}
-    interaction = np.empty(len(cluster_arrs[0]), dtype=int)
-    idx = 0
-    for i, (a, b) in enumerate(zip(cluster_arrs[0], cluster_arrs[1])):
-        key = (a, b)
-        if key not in seen:
-            seen[key] = idx
-            idx += 1
-        interaction[i] = seen[key]
-    meat_12, G_12 = compute_cluster_meat(X, residuals, interaction, weights=weights)
-
-    omega_meat = meats[0] + meats[1] - meat_12
-
-    # NEW-IV-04: with only 1-2 clusters in one dimension, Stata's HDFE IV
-    # path warns that the moment-condition covariance is not full rank and
-    # effectively falls back to the richer one-way cluster dimension.
-    if min(Gs) < 3:
-        small_g = min(Gs)
-        fallback_idx = int(np.argmax(Gs))
-        omega_meat = meats[fallback_idx]
-        Gs = [Gs[fallback_idx], Gs[fallback_idx]]
-        warnings.warn(
-            "2-way cluster covariance matrix of moment conditions is not of full rank "
-            f"because one cluster dimension has fewer than 3 clusters (G={small_g}). "
-            "Falling back to the richer one-way cluster dimension.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
+    if len(Gs) != 2 or min(Gs) < 2:
+        raise ValueError("Two-way cluster inference requires at least 2 clusters in each dimension")
+    interaction = cluster_intersection(cluster_arrs[0], cluster_arrs[1])
+    meat_12, n_pairs = compute_cluster_meat(X, residuals, interaction, weights=weights)
+    # If one partition refines the other, its contribution cancels exactly.
+    # Avoid rounding a zero eigenvalue into an apparently testable restriction.
+    if n_pairs == Gs[0]:
+        omega_meat = meats[1]
+    elif n_pairs == Gs[1]:
+        omega_meat = meats[0]
+    else:
+        omega_meat = meats[0] + meats[1] - meat_12
 
     if small_sample_adjust:
         n_adj = (n - 1) / (n - k_eff) if n > k_eff else 1.0
@@ -196,7 +214,9 @@ def compute_multiway_cluster_vce(
 
 
 def detect_collinear_columns(
-    X: np.ndarray, names: list[str], tol: float = 1e-6,
+    X: np.ndarray,
+    names: list[str],
+    tol: float = 1e-6,
 ) -> tuple[np.ndarray, list[str], list[int]]:
     """Detect and drop exact or numerically unstable collinear columns.
 
@@ -224,11 +244,7 @@ def detect_collinear_columns(
 
         norms = np.linalg.norm(X, axis=0)
         positive_norms = norms[norms > 0]
-        scale_ratio = (
-            float(positive_norms.max() / positive_norms.min())
-            if positive_norms.size
-            else 1.0
-        )
+        scale_ratio = float(positive_norms.max() / positive_norms.min()) if positive_norms.size else 1.0
         if scale_ratio > 1e4:
             # Compare column directions after normalizing their scales.  Keep
             # the intercept as a mandatory basis vector, then prefer larger
@@ -259,9 +275,7 @@ def detect_collinear_columns(
                 candidate = independent + [i]
                 _, candidate_r = np.linalg.qr(X[:, candidate], mode="reduced")
                 candidate_diag = np.abs(np.diag(candidate_r))
-                candidate_rank = int(
-                    np.sum(candidate_diag > tol * candidate_diag.max())
-                )
+                candidate_rank = int(np.sum(candidate_diag > tol * candidate_diag.max()))
                 if candidate_rank > len(independent):
                     independent.append(i)
         dropped = [names[i] for i in range(X.shape[1]) if i not in independent]

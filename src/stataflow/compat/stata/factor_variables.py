@@ -26,16 +26,17 @@ Explicitly rejected with ``ValueError``:
 from __future__ import annotations
 
 import re
-from itertools import combinations, product
-from collections.abc import Sequence
-from typing import List, Tuple, Set, Any, Optional
+from collections.abc import Iterator
+from itertools import product
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
 
+from stataflow._factor_design import _Recipe, materialize
 from stataflow.estimators._absorb_spec import AbsorbSpec
+from stataflow.estimators._sample import numeric_weights, retained_positions
 from stataflow.results.result import CoefficientRow, ResultSchema
-
 
 # Regexes for unsupported syntax that must be hard-rejected
 _UNSUPPORTED_PATTERNS = [
@@ -68,7 +69,7 @@ def _strip_factor_prefix(atom: str) -> str:
     for pat in patterns:
         m = re.match(pat, atom)
         if m:
-            return atom[m.end():]
+            return atom[m.end() :]
     if "." in atom:
         raise ValueError(f"Invalid factor term atom: {atom}")
     return atom
@@ -100,503 +101,128 @@ def get_underlying_vars(term: str) -> list[str]:
     return out
 
 
-def _resolve_level(levels: List[Any], spec: int, dtype=None) -> Any:
-    """Resolve a level specification to an actual level value.
+class _Atom(NamedTuple):
+    """A single variable and its categorical modifiers, before expansion."""
 
-    For numeric variables, *spec* is interpreted as an exact value.
-    For non-numeric variables, exact match is tried first, then 1-based index fallback.
-    """
-    # Determine if levels are numeric
-    is_numeric = False
-    if dtype is not None:
-        is_numeric = pd.api.types.is_numeric_dtype(dtype)
-    else:
-        is_numeric = any(isinstance(lvl, (int, float, np.number)) for lvl in levels)
-
-    # Exact match first
-    for lvl in levels:
-        try:
-            if float(lvl) == float(spec):
-                return lvl
-        except (ValueError, TypeError):
-            if str(lvl) == str(spec):
-                return lvl
-
-    if is_numeric:
-        raise ValueError(f"Specified level {spec} not found among available levels: {levels}")
-
-    # 1-based index fallback for non-numeric levels
-    idx = spec - 1
-    if 0 <= idx < len(levels):
-        return levels[idx]
-
-    raise ValueError(f"Specified level {spec} not found among available levels: {levels}")
+    name: str
+    categorical: bool = False
+    base: int | None = None
+    omit: int | None = None
 
 
-def _parse_atom(atom: str) -> Tuple[str, str, Any, Set[int]]:
-    """Parse a single factor atom.
-
-    Returns
-    -------
-    kind : str
-        "c" | "i" | "bare"
-    var : str
-        Variable name
-    base_spec : int or None
-        For i-kind, explicit base level specification (e.g. 2 for ib2.g)
-    omitted_specs : set[int]
-        For i-kind, set of explicitly omitted level specifications
-    """
-    atom = atom.strip()
-
-    m = re.match(r"^ib(\d+)\.(.+)$", atom)
-    if m:
-        return "i", m.group(2), int(m.group(1)), set()
-
-    m = re.match(r"^b(\d+)\.(.+)$", atom)
-    if m:
-        return "i", m.group(2), int(m.group(1)), set()
-
-    m = re.match(r"^o(\d+)\.(.+)$", atom)
-    if m:
-        return "i", m.group(2), None, {int(m.group(1))}
-
-    m = _ATOM_RE.match(atom)
-    if m:
-        return m.group(1), m.group(2), None, set()
-
-    if "." in atom:
-        raise ValueError(f"Invalid factor term atom: {atom}")
-
-    return "bare", atom, None, set()
+_Term = tuple[_Atom, ...]
 
 
-def _levels_for_indicator(
-    series: pd.Series, base_spec=None, omitted_specs=None
-) -> Tuple[List[Any], Any, Set[Any]]:
-    """Return sorted unique levels, base level, and omitted levels.
+def _parse_atom(text: str) -> _Atom:
+    text = text.strip()
+    match = re.fullmatch(r"(ib|b|o)([0-9]+)\.([^.]+)", text)
+    if match:
+        level = int(match[2])
+        if match[1] == "o":
+            return _Atom(match[3], True, omit=level)
+        return _Atom(match[3], True, base=level)
+    match = _ATOM_RE.fullmatch(text)
+    if match:
+        return _Atom(match[2], match[1] == "i")
+    if not text or "." in text:
+        raise ValueError(f"Invalid factor term atom: {text}")
+    # The Python shorthand treats bare variables as continuous even inside #.
+    return _Atom(text)
 
-    Parameters
-    ----------
-    series : pd.Series
-    base_spec : int or None
-        Explicit base level specification (e.g. 2)
-    omitted_specs : set[int] or None
-        Explicit omitted level specifications
 
-    Returns
-    -------
-    levels : list
-    base : any
-        The base level to omit
-    omitted : set
-        Additional explicitly omitted levels
-    """
+def _parse_terms(terms: list[str]) -> list[_Term]:
+    """Expand ## in Stata order and canonicalize categorical factors first."""
+    expanded: dict[_Term, None] = {}
+    bases: dict[str, int] = {}
+    for term in terms:
+        _reject_unsupported(term)
+        atoms = [_parse_atom(item) for item in re.split(r"##|#", term)]
+        if len(atoms) > 1:
+            # In interactions Stata expands o#.g as i.g, including the
+            # lower-order terms that ## contributes.
+            atoms = [atom._replace(omit=None) for atom in atoms]
+        for atom in atoms:
+            if atom.base is not None and bases.setdefault(atom.name, atom.base) != atom.base:
+                raise ValueError(f"Factor {atom.name!r} has conflicting base levels (Stata r(198))")
+        atoms.sort(key=lambda atom: not atom.categorical)
+        if "##" in term:
+            if "#" in term.replace("##", ""):
+                raise ValueError("Mixed # and ## operators are not supported")
+            # A##B##C expands to A, B, A#B, C, A#C, B#C, A#B#C.
+            parts: list[_Term] = [()]
+            for atom in atoms:
+                parts += [subset + (atom,) for subset in parts]
+            expanded.update(dict.fromkeys(parts[1:]))
+        else:
+            expanded[tuple(atoms)] = None
+    return [tuple(a._replace(base=bases.get(a.name)) if a.categorical else a for a in term) for term in expanded]
+
+
+def _indicator_levels(series: pd.Series, atom: _Atom) -> tuple[int, ...]:
+    """Use observed numeric levels, independent of pandas category metadata."""
     if _is_string_like_variable(series):
         raise ValueError(
             f"string variables may not be used as factor variables (Stata r(109)); "
             f"variable '{series.name}' has dtype {series.dtype}"
         )
-    if hasattr(series, "cat") and hasattr(series.cat, "categories"):
-        levels = list(series.cat.categories)
-    else:
-        levels = sorted(series.dropna().unique(), key=lambda v: (str(type(v)), v))
-
-    omitted: Set[Any] = set()
-    if omitted_specs:
-        for spec in omitted_specs:
-            omitted.add(_resolve_level(levels, spec, series.dtype))
-
-    if base_spec is not None:
-        base = _resolve_level(levels, base_spec, series.dtype)
-    else:
-        base = levels[0] if levels else None
-
-    return levels, base, omitted
-
-
-def _col_name_safe(level) -> str:
-    """Create a safe string representation of a level for column naming."""
-    return str(level).replace(".", "_")
+    seen = series.dropna().unique()
+    if any(
+        not isinstance(level, (int, float, np.integer, np.floating, np.bool_))
+        or not np.isfinite(level)
+        or level < 0
+        or int(level) != level
+        for level in seen
+    ):
+        raise ValueError(f"Factor variable {atom.name!r} must contain nonnegative integers (Stata r(452))")
+    levels = tuple(sorted(int(level) for level in seen))
+    for spec in (atom.base, atom.omit):
+        if spec is not None and spec not in levels:
+            raise ValueError(f"Specified level {spec} not found among available levels: {list(levels)}")
+    return levels
 
 
 def _is_string_like_variable(series: pd.Series) -> bool:
-    """Return True if *series* is a string/object-with-strings/categorical-string variable."""
-    dtype = series.dtype
-    if pd.api.types.is_string_dtype(dtype):
-        return True
-    if isinstance(dtype, pd.CategoricalDtype):
-        return any(isinstance(cat, str) for cat in series.cat.categories)
-    if dtype == object:
-        return bool(series.map(lambda v: isinstance(v, str), na_action="ignore").any())
-    return False
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        return any(isinstance(v, str) for v in series.cat.categories)
+    if series.dtype == object:
+        return any(isinstance(v, str) for v in series.dropna().unique())
+    return bool(pd.api.types.is_string_dtype(series.dtype))
 
 
-def _make_dummy(series: pd.Series, level) -> pd.Series:
-    """Indicator for ``series == level`` as float."""
-    return (series == level).astype(float)
+def _term_rows(
+    term: _Term,
+    levels: dict[_Atom, tuple[int, ...]],
+    lower_terms: list[frozenset[str]],
+) -> Iterator[tuple[str, bool, bool, _Recipe]]:
+    """Choose active cells with respect to the complete model specification.
 
-
-def _expand_single_term(data: pd.DataFrame, term: str, level_source: Optional[pd.DataFrame] = None) -> List[str]:
-    """Expand one factor term into new column names added to *data* copy.
-
-    Parameters
-    ----------
-    data : pd.DataFrame
-        DataFrame to which generated columns are added.
-    term : str
-        Factor term to expand.
-    level_source : pd.DataFrame, optional
-        DataFrame used to determine factor levels (e.g. screened estimation sample).
-        Dummy columns are still written into *data*.
-
-    Returns
-    -------
-    list[str]
-        The list of generated column names in order.
+    A categorical reference level is an estimable slope in i.g#c.x unless
+    c.x is present separately. With two categorical factors only the joint
+    reference cell is redundant until a main effect is added. Group terms
+    by the same continuous product so unrelated slopes cannot cause drops.
     """
-    _reject_unsupported(term)
-    src = level_source if level_source is not None else data
-
-    # Split on # / ##, keeping delimiters
-    parts = re.split(r"(##|#)", term)
-    parts = [p for p in parts if p]
-
-    if len(parts) == 1:
-        kind, var, base_spec, omitted_specs = _parse_atom(parts[0])
-        if kind in ("c", "bare"):
-            # No expansion needed; just use the variable name
-            if var not in data.columns:
-                raise ValueError(f"Variable '{var}' not found in data")
-            return [var]
-        elif kind == "i":
-            # FVAR-002: reject string columns as factor variables (Stata r(109)).
-            # For non-string non-numeric columns, explicit base/omitted levels are still
-            # rejected because numeric specs cannot be interpreted reliably.
-            if (base_spec is not None or omitted_specs) and not pd.api.types.is_numeric_dtype(src[var]):
-                if _is_string_like_variable(src[var]):
-                    raise ValueError(
-                        f"string variables may not be used as factor variables (Stata r(109)); "
-                        f"variable '{var}' has dtype {src[var].dtype}"
-                    )
-                raise ValueError(
-                    f"Factor variable '{term}' uses explicit level specification on a "
-                    f"non-numeric column '{var}' (dtype={src[var].dtype}). "
-                    f"Explicit base/omitted levels (ib#, o#) require numeric variables."
-                )
-            levels, base, omitted = _levels_for_indicator(src[var], base_spec, omitted_specs)
-            if len(levels) <= 1:
-                # No variation to model
-                return []
-            indicators = []
-            for lvl in levels:
-                if lvl == base or lvl in omitted:
-                    continue
-                col_name = f"{_col_name_safe(lvl)}.{var}"
-                data[col_name] = _make_dummy(data[var], lvl)
-                indicators.append(col_name)
-            return indicators
-
-    if len(parts) == 3 and parts[1] in ("#", "##"):
-        left, op, right = parts
-        lkind, lvar, lbase_spec, lomitted = _parse_atom(left)
-        rkind, rvar, rbase_spec, romitted = _parse_atom(right)
-
-        is_double = op == "##"
-
-        # Inside # / ##, bare variables are treated as continuous (c.)
-        if lkind == "bare":
-            lkind = "c"
-        if rkind == "bare":
-            rkind = "c"
-
-        # Validate allowed combinations for Phase C
-        allowed_pairs = {
-            ("c", "c"),
-            ("i", "i"),
-            ("i", "c"),
-            ("c", "i"),
-        }
-        if (lkind, rkind) not in allowed_pairs:
-            raise ValueError(f"Unsupported factor interaction: {term}")
-
-        out_cols: List[str] = []
-
-        if lkind == "c" and rkind == "c":
-            # c.x1 #/## c.x2
-            if lvar not in data.columns or rvar not in data.columns:
-                raise ValueError(f"Variables not found in data for term: {term}")
-            inter_col = f"c.{lvar}#c.{rvar}"
-            data[inter_col] = data[lvar].astype(float) * data[rvar].astype(float)
-            if is_double:
-                out_cols = [lvar, rvar, inter_col]
+    factors = [atom for atom in term if atom.categorical]
+    continuous = [atom for atom in term if not atom.categorical]
+    bases = [atom.base if atom.base is not None else levels[atom][0] for atom in factors if levels[atom]]
+    for cell in product(*(levels[atom] for atom in factors)):
+        nonbase = frozenset(atom.name for atom, v, base in zip(factors, cell, bases, strict=True) if v != base)
+        omitted = any(nonbase <= included for included in lower_terms)
+        omitted |= any(v == atom.omit for atom, v in zip(factors, cell, strict=True))
+        components = []
+        for atom, v, base in zip(factors, cell, bases, strict=True):
+            if len(levels[atom]) == 1:
+                suffix = "o" if omitted else ""
+            elif v == base:
+                suffix = "b"
             else:
-                out_cols = [inter_col]
-            return out_cols
-
-        if lkind == "i" and rkind == "i":
-            # i.g1 #/## i.g2
-            llevels, lbase, lomitted_set = _levels_for_indicator(src[lvar], lbase_spec, lomitted)
-            rlevels, rbase, romitted_set = _levels_for_indicator(src[rvar], rbase_spec, romitted)
-            lnonbase = [ll for ll in llevels if ll != lbase and ll not in lomitted_set]
-            rnonbase = [rl for rl in rlevels if rl != rbase and rl not in romitted_set]
-            if len(lnonbase) == 0 or len(rnonbase) == 0:
-                # If either has no non-base/non-omitted levels, interaction is empty
-                pass
-            else:
-                for ll in lnonbase:
-                    ll_col = f"{_col_name_safe(ll)}.{lvar}"
-                    data[ll_col] = _make_dummy(data[lvar], ll)
-                for rl in rnonbase:
-                    rl_col = f"{_col_name_safe(rl)}.{rvar}"
-                    data[rl_col] = _make_dummy(data[rvar], rl)
-                for ll in lnonbase:
-                    for rl in rnonbase:
-                        inter_col = f"{_col_name_safe(ll)}.{lvar}#{_col_name_safe(rl)}.{rvar}"
-                        data[inter_col] = (
-                            _make_dummy(data[lvar], ll) * _make_dummy(data[rvar], rl)
-                        )
-                        out_cols.append(inter_col)
-                if is_double:
-                    left_cols = [f"{_col_name_safe(ll)}.{lvar}" for ll in lnonbase]
-                    right_cols = [f"{_col_name_safe(rl)}.{rvar}" for rl in rnonbase]
-                    out_cols = left_cols + right_cols + out_cols
-            return out_cols
-
-        if lkind == "i" and rkind == "c":
-            # i.g1 #/## c.x
-            levels, base, omitted_set = _levels_for_indicator(src[lvar], lbase_spec, lomitted)
-            nonbase = [lvl for lvl in levels if lvl != base and lvl not in omitted_set]
-            if len(nonbase) > 0:
-                for lvl in nonbase:
-                    dummy_col = f"{_col_name_safe(lvl)}.{lvar}"
-                    data[dummy_col] = _make_dummy(data[lvar], lvl)
-                    inter_col = f"{_col_name_safe(lvl)}.{lvar}#c.{rvar}"
-                    data[inter_col] = data[dummy_col] * data[rvar].astype(float)
-                    out_cols.append(inter_col)
-                if is_double:
-                    main_cols = [f"{_col_name_safe(lvl)}.{lvar}" for lvl in nonbase]
-                    out_cols = main_cols + [rvar] + out_cols
-            else:
-                if is_double:
-                    out_cols = [rvar]
-            return out_cols
-
-        if lkind == "c" and rkind == "i":
-            # c.x #/## i.g  (symmetric with i.g #/## c.x)
-            levels, base, omitted_set = _levels_for_indicator(src[rvar], rbase_spec, romitted)
-            nonbase = [lvl for lvl in levels if lvl != base and lvl not in omitted_set]
-            if len(nonbase) > 0:
-                for lvl in nonbase:
-                    dummy_col = f"{_col_name_safe(lvl)}.{rvar}"
-                    data[dummy_col] = _make_dummy(data[rvar], lvl)
-                    inter_col = f"{_col_name_safe(lvl)}.{rvar}#c.{lvar}"
-                    data[inter_col] = data[dummy_col] * data[lvar].astype(float)
-                    out_cols.append(inter_col)
-                if is_double:
-                    main_cols = [f"{_col_name_safe(lvl)}.{rvar}" for lvl in nonbase]
-                    out_cols = main_cols + [lvar] + out_cols
-            else:
-                if is_double:
-                    out_cols = [lvar]
-            return out_cols
-
-    # Multi-way interaction (3+ atoms)
-    if len(parts) >= 5:
-        # Extract atoms and operators
-        atoms = []
-        ops = []
-        for i, part in enumerate(parts):
-            if i % 2 == 0:
-                kind, var, base_spec, omitted = _parse_atom(part)
-                if kind == "bare":
-                    kind = "c"
-                atoms.append((kind, var, base_spec, omitted))
-            else:
-                ops.append(part)
-        if not all(op == ops[0] for op in ops):
-            raise ValueError("Mixed # and ## operators not supported for >2 way interactions")
-        is_double = ops[0] == "##"
-        return _expand_multiway_interaction(data, atoms, is_double, level_source=src)
-
-    # Any other structure is unsupported
-    raise ValueError(f"Unsupported factor term structure: {term}")
-
-
-def _interaction_of_atoms(
-    data: pd.DataFrame,
-    atoms: Sequence[tuple[str, str, Any, set[int]]],
-    level_source: Optional[pd.DataFrame] = None,
-) -> list[str]:
-    """Generate interaction columns for a list of atoms (cartesian product of expansions)."""
-    from itertools import product
-    src = level_source if level_source is not None else data
-    atom_cols = []
-    for kind, var, base_spec, omitted in atoms:
-        if kind in ("c", "bare"):
-            if var not in data.columns:
-                raise ValueError(f"Variable '{var}' not found in data")
-            atom_cols.append([var])
-        elif kind == "i":
-            levels, base, omitted_set = _levels_for_indicator(src[var], base_spec, omitted)
-            nonbase = [ll for ll in levels if ll != base and ll not in omitted_set]
-            cols = []
-            for lvl in nonbase:
-                col_name = f"{_col_name_safe(lvl)}.{var}"
-                data[col_name] = _make_dummy(data[var], lvl)
-                cols.append(col_name)
-            atom_cols.append(cols)
-        else:
-            raise ValueError(f"Unsupported atom kind in interaction: {kind}")
-    
-    result = []
-    for combo in product(*atom_cols):
-        if len(combo) == 1:
-            result.append(combo[0])
-        else:
-            inter_name = "#".join(combo)
-            if inter_name not in data.columns:
-                data[inter_name] = data[combo[0]].astype(float)
-                for c in combo[1:]:
-                    data[inter_name] *= data[c].astype(float)
-            result.append(inter_name)
-    return result
-
-
-def _expand_multiway_interaction(data: pd.DataFrame, atoms: list, is_double: bool, level_source: Optional[pd.DataFrame] = None) -> list[str]:
-    """Expand 3+ way factor interactions."""
-    from itertools import combinations
-    out_cols: list[str] = []
-    for r in range(1, len(atoms) + 1):
-        for subset in combinations(atoms, r):
-            if is_double or r == len(atoms):
-                out_cols.extend(_interaction_of_atoms(data, subset, level_source=level_source))
-    return out_cols
-
-
-def _factor_atom_rows(
-    source: pd.DataFrame,
-    atom: tuple[str, str, Any, Set[int]],
-) -> list[dict[str, Any]]:
-    """Return Stata display rows and active-column mappings for one atom."""
-    kind, var, base_spec, omitted_specs = atom
-    if kind == "bare":
-        kind = "c"
-    if kind == "c":
-        return [{"name": var, "active": var, "kind": "continuous"}]
-
-    levels, base, omitted = _levels_for_indicator(
-        source[var], base_spec, omitted_specs
-    )
-    rows = []
-    for level in levels:
-        prefix = _col_name_safe(level)
-        if level == base:
-            rows.append(
-                {
-                    "name": f"{prefix}b.{var}",
-                    "active": None,
-                    "kind": "factor",
-                    "is_base": True,
-                }
-            )
-        elif level in omitted:
-            rows.append(
-                {
-                    "name": f"{prefix}o.{var}",
-                    "active": None,
-                    "kind": "factor",
-                    "is_omitted": True,
-                }
-            )
-        else:
-            rows.append(
-                {
-                    "name": f"{prefix}.{var}",
-                    "active": f"{prefix}.{var}",
-                    "kind": "factor",
-                }
-            )
-    return rows
-
-
-def _interaction_layout(atom_rows: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    """Build the full Stata coefficient layout for an interaction."""
-    rows: list[dict[str, Any]] = []
-    for parts in product(*atom_rows):
-        # The expansion layer canonicalizes mixed interactions with factor
-        # atoms before continuous atoms, independent of input order.
-        parts = tuple(
-            sorted(parts, key=lambda part: part["kind"] == "continuous")
-        )
-        active = all(part.get("active") is not None for part in parts)
-        display_parts = []
-        active_parts = []
-        for part in parts:
-            name = part["name"]
-            if part["kind"] == "continuous":
-                display_parts.append(f"{'c' if active else 'co'}.{name}")
-                active_parts.append(f"c.{name}")
-            else:
-                display_parts.append(name)
-                if part.get("active") is not None:
-                    active_parts.append(part["active"])
-        rows.append(
-            {
-                "name": "#".join(display_parts),
-                "active": "#".join(active_parts) if active else None,
-                "is_base": any(part.get("is_base", False) for part in parts),
-                "is_omitted": any(
-                    part.get("is_omitted", False) for part in parts
-                ),
-            }
-        )
-    return rows
-
-
-def _build_factor_result_layout(
-    source: pd.DataFrame,
-    terms: list[str],
-) -> list[dict[str, Any]]:
-    """Build ordered active and base/omitted rows matching Stata factor syntax."""
-    layout: list[dict[str, Any]] = []
-    seen: set[str] = set()
-
-    def add(rows: list[dict[str, Any]]) -> None:
-        for row in rows:
-            if row["name"] not in seen:
-                seen.add(row["name"])
-                layout.append(row)
-
-    for term in terms:
-        _reject_unsupported(term)
-        raw_parts = [part for part in re.split(r"(##|#)", term) if part]
-        atoms = [_parse_atom(raw_parts[i]) for i in range(0, len(raw_parts), 2)]
-        operators = raw_parts[1::2]
-        if operators:
-            atoms = sorted(
-                atoms,
-                key=lambda atom: (atom[0] in ("c", "bare")),
-            )
-        atom_rows = [_factor_atom_rows(source, atom) for atom in atoms]
-
-        if not operators:
-            add(atom_rows[0])
-            continue
-        if not all(op == operators[0] for op in operators):
-            continue
-
-        if operators[0] == "##":
-            for size in range(1, len(atoms) + 1):
-                for indices in combinations(range(len(atoms)), size):
-                    if size == 1:
-                        add(atom_rows[indices[0]])
-                    else:
-                        add(_interaction_layout([atom_rows[i] for i in indices]))
-        else:
-            add(_interaction_layout(atom_rows))
-
-    return layout
+                suffix = "o" if omitted else ""
+            components.append(f"{v}{suffix}.{atom.name}")
+        for atom in continuous:
+            prefix = ("co." if omitted else "c.") if len(term) > 1 else ""
+            components.append(prefix + atom.name)
+        recipe: _Recipe = tuple((atom.name, level) for atom, level in zip(factors, cell, strict=True))
+        recipe += tuple((atom.name, None) for atom in continuous)
+        yield "#".join(components), omitted, omitted and len(nonbase) < len(factors), recipe
 
 
 def restore_factor_omitted_rows(result: ResultSchema, expanded_data: pd.DataFrame) -> ResultSchema:
@@ -610,7 +236,8 @@ def restore_factor_omitted_rows(result: ResultSchema, expanded_data: pd.DataFram
     old_positions = {name: i for i, name in enumerate(old_names)}
     consumed: set[str] = set()
     new_coefficients: list[CoefficientRow] = []
-    source_positions: list[Optional[int]] = []
+    source_positions: list[int | None] = []
+    eform = result.model.family_metadata.get("eform", False)
 
     for spec in layout:
         active = spec.get("active")
@@ -618,16 +245,22 @@ def restore_factor_omitted_rows(result: ResultSchema, expanded_data: pd.DataFram
             consumed.add(active)
             new_coefficients.append(old_coefficients[old_positions[active]])
             source_positions.append(old_positions[active])
-        elif active is None:
+        elif active is None or "#" in active:
+            # An empty interaction cell can be omitted even when its main
+            # levels are observed. Keep its slot in the coefficient table.
+            name = spec["name"]
+            if active is not None:
+                name = re.sub(r"(^|#)([0-9]+)\.", r"\1\2o.", name)
+                name = name.replace("#c.", "#co.")
             new_coefficients.append(
                 CoefficientRow(
-                    name=spec["name"],
-                    beta=0.0,
-                    std_err=0.0,
-                    t_stat=0.0,
-                    p_value=1.0,
-                    ci_low=0.0,
-                    ci_high=0.0,
+                    name=name,
+                    beta=1.0 if eform else 0.0,
+                    std_err=np.nan if eform else 0.0,
+                    t_stat=np.nan if eform else 0.0,
+                    p_value=np.nan if eform else 1.0,
+                    ci_low=np.nan if eform else 0.0,
+                    ci_high=np.nan if eform else 0.0,
                     is_base=bool(spec.get("is_base", False)),
                     is_omitted=True,
                 )
@@ -639,16 +272,15 @@ def restore_factor_omitted_rows(result: ResultSchema, expanded_data: pd.DataFram
             new_coefficients.append(row)
             source_positions.append(i)
 
+    if source_positions == list(range(len(old_names))):
+        return result
     old_vce = np.asarray(result.variance.values, dtype=float)
     n_new = len(new_coefficients)
     new_vce = np.zeros((n_new, n_new), dtype=float)
-    if old_vce.size:
-        for i, old_i in enumerate(source_positions):
-            if old_i is None:
-                continue
-            for j, old_j in enumerate(source_positions):
-                if old_j is not None:
-                    new_vce[i, j] = old_vce[old_i, old_j]
+    idx = [i for i, source in enumerate(source_positions) if source is not None]
+    active = [source for source in source_positions if source is not None]
+    if idx:
+        new_vce[np.ix_(idx, idx)] = old_vce[np.ix_(active, active)]
 
     result.coefficients = new_coefficients
     result.variance.row_names = [row.name for row in new_coefficients]
@@ -656,7 +288,15 @@ def restore_factor_omitted_rows(result: ResultSchema, expanded_data: pd.DataFram
     return result
 
 
-def expand_factor_terms(data: pd.DataFrame, terms: List[str], screen_vars: Optional[List[str]] = None) -> Tuple[pd.DataFrame, List[str]]:
+def expand_factor_terms(
+    data: pd.DataFrame,
+    terms: list[str],
+    screen_vars: list[str] | None = None,
+    *,
+    sample_weights: np.ndarray | None = None,
+    absorb: list[str] | None = None,
+    positive_outcome: str | None = None,
+) -> tuple[pd.DataFrame, list[str]]:
     """Expand a list of Stata-style factor terms into concrete DataFrame columns.
 
     Parameters
@@ -669,6 +309,12 @@ def expand_factor_terms(data: pd.DataFrame, terms: List[str], screen_vars: Optio
         If provided, factor levels are determined only from rows where all
         *screen_vars* are non-missing. This aligns base/omitted levels with
         the actual estimation sample.
+    sample_weights : ndarray, optional
+        Select factor levels from positive-weight observations only.
+    absorb : list[str], optional
+        Exclude recursive singleton groups when selecting observed levels.
+    positive_outcome : str, optional
+        Exclude absorbed groups with zero total counts for PPML.
 
     Returns
     -------
@@ -677,39 +323,95 @@ def expand_factor_terms(data: pd.DataFrame, terms: List[str], screen_vars: Optio
     expanded_terms : list[str]
         Ordered list of concrete column names to use in estimation.
     """
-    df = data.copy()
-    if screen_vars is not None:
-        present = [v for v in screen_vars if v in df.columns]
-        if present:
-            mask = df[present].notna().all(axis=1)
-            df_for_levels = df[mask].copy()
-        else:
-            df_for_levels = df
-    else:
-        df_for_levels = df
-    out: List[str] = []
-    discrete_columns = set(df.attrs.get("stataflow_discrete_columns", []))
-    unsupported_factor_margins = bool(
-        df.attrs.get("stataflow_unsupported_factor_margins", False)
-    )
-    for term in terms:
-        expanded = _expand_single_term(df, term, level_source=df_for_levels)
-        out.extend(expanded)
-        if "#" in term:
-            atoms = [part for part in re.split(r"##|#", term) if part]
-            if any(_parse_atom(atom)[0] == "i" for atom in atoms):
-                unsupported_factor_margins = True
-        elif _parse_atom(term)[0] == "i":
-            discrete_columns.update(expanded)
-    df.attrs["stataflow_discrete_columns"] = sorted(discrete_columns)
-    df.attrs["stataflow_unsupported_factor_margins"] = unsupported_factor_margins
-    existing_layout = list(df.attrs.get("stataflow_factor_result_layout", []))
-    new_layout = _build_factor_result_layout(df_for_levels, terms)
-    existing_names = {row["name"] for row in existing_layout}
-    df.attrs["stataflow_factor_result_layout"] = existing_layout + [
-        row for row in new_layout if row["name"] not in existing_names
+    expanded = _parse_terms(terms)
+    sources = set(data.attrs.get("stataflow_factor_sources", ()))
+    categorical = {atom for term in expanded for atom in term if atom.categorical}
+    input_names = {atom.name for term in expanded for atom in term}
+    missing = input_names.difference(data.columns)
+    if missing:
+        raise ValueError(f"Variables not found in data: {sorted(missing)}")
+    if not categorical and all(len(term) == 1 for term in expanded):
+        # Keep the copy contract without attaching empty factor metadata.
+        # Pandas deep-copies attrs on every subsequent column selection.
+        return data.copy(), list(dict.fromkeys(term[0].name for term in expanded))
+    if categorical:
+        sources.update(atom.name for term in expanded if any(a.categorical for a in term) for atom in term)
+    levels: dict[_Atom, tuple[int, ...]] = {}
+    groups = dict(data.attrs.get("stataflow_factor_groups", {}))
+    observed = dict(data.attrs.get("stataflow_observed_levels", {}))
+    discrete = set(data.attrs.get("stataflow_discrete_columns", ()))
+    base_levels = dict(data.attrs.get("stataflow_base_levels", {}))
+    omissions: dict[str, set[int]] = {}
+    for atom in categorical:
+        if atom.omit is not None:
+            omissions.setdefault(atom.name, set()).add(atom.omit)
+    if categorical:
+        present = sorted((sources | input_names | set(screen_vars or ())).intersection(data.columns))
+        complete = data[present].notna().all(axis=1)
+        if sample_weights is not None:
+            complete &= numeric_weights(sample_weights, len(data)) > 0
+        needed = {atom.name for atom in categorical}.union(absorb or ())
+        if positive_outcome is not None:
+            needed.add(positive_outcome)
+        sample = data.loc[complete, sorted(needed)]
+        if absorb:
+            sample = sample.iloc[retained_positions(sample, absorb, positive_outcome=positive_outcome)]
+        for atom in categorical:
+            values = _indicator_levels(sample[atom.name], atom)
+            levels[atom] = values
+            observed[atom.name] = values
+            base = atom.base if atom.base is not None else (values[0] if values else None)
+            base_levels[atom.name] = base
+            groups[atom.name] = [
+                f"{v}.{atom.name}" for v in values if v != base and v not in omissions.get(atom.name, ())
+            ]
+
+    # A lower-order term supplies a reference direction only if it has
+    # exactly the same continuous product. Look forward as well as backward.
+    signatures = [
+        (frozenset(a.name for a in term if a.categorical), tuple(sorted(a.name for a in term if not a.categorical)))
+        for term in expanded
     ]
-    return df, out
+    layout = list(data.attrs.get("stataflow_factor_result_layout", []))
+    recorded = {row["name"] for row in layout}
+    recipes: dict[str, _Recipe] = {}
+    active: dict[str, None] = {}
+    for term, (factors, slopes) in zip(expanded, signatures, strict=True):
+        lower = [other for other, product_names in signatures if product_names == slopes and other < factors]
+        if not slopes:
+            lower.append(frozenset())
+        for name, omitted, base_row, recipe in _term_rows(term, levels, lower):
+            if len(term) == 1 and factors and recipe[0][1] in omissions.get(term[0].name, ()):
+                if not omitted:
+                    name = f"{recipe[0][1]}o.{term[0].name}"
+                omitted = True
+            if not omitted:
+                active[name] = None
+                if len(term) > 1 or factors:
+                    recipes[name] = recipe
+                if len(term) == 1 and factors:
+                    discrete.add(name)
+            if name not in recorded:
+                recorded.add(name)
+                layout.append({"name": name, "active": None if omitted else name, "is_base": base_row})
+
+    df = materialize(data, recipes)
+    df.attrs.update(
+        {
+            "stataflow_discrete_columns": sorted(discrete),
+            "stataflow_factor_sources": sorted(sources),
+            "stataflow_observed_levels": observed,
+            "stataflow_factor_groups": groups,
+            "stataflow_base_levels": base_levels,
+            "stataflow_factor_recipes": {**data.attrs.get("stataflow_factor_recipes", {}), **recipes},
+            "stataflow_unsupported_factor_margins": bool(
+                data.attrs.get("stataflow_unsupported_factor_margins")
+                or any(len(term) > 2 or any(a.categorical for a in term) and len(term) > 1 for term in expanded)
+            ),
+            "stataflow_factor_result_layout": layout,
+        }
+    )
+    return df, list(active)
 
 
 def _parse_slope_term(term: str) -> AbsorbSpec:
@@ -723,37 +425,19 @@ def _parse_slope_term(term: str) -> AbsorbSpec:
     """
     term = term.strip()
 
-    # Match ##c.(var1 var2) or #c.(var1 var2)
-    m = re.match(r"^(.+?)##c\.\(([^)]+)\)$", term)
-    if m:
-        var = m.group(1).strip()
-        slopes = [s.strip() for s in m.group(2).split()]
-        return AbsorbSpec(var=var, slopes=slopes, has_intercept=True)
+    if term and not any(char in term for char in "#()"):
+        return AbsorbSpec(var=term, slopes=[])
 
-    m = re.match(r"^(.+?)#c\.\(([^)]+)\)$", term)
-    if m:
-        var = m.group(1).strip()
-        slopes = [s.strip() for s in m.group(2).split()]
-        return AbsorbSpec(var=var, slopes=slopes, has_intercept=False)
-
-    # Match ##c.var or #c.var
-    m = re.match(r"^(.+?)##c\.(.+)$", term)
-    if m:
-        var = m.group(1).strip()
-        slope = m.group(2).strip()
-        return AbsorbSpec(var=var, slopes=[slope], has_intercept=True)
-
-    m = re.match(r"^(.+?)#c\.(.+)$", term)
-    if m:
-        var = m.group(1).strip()
-        slope = m.group(2).strip()
-        return AbsorbSpec(var=var, slopes=[slope], has_intercept=False)
-
-    # Plain variable (intercept-only)
-    return AbsorbSpec(var=term, slopes=[], has_intercept=True)
+    match = re.fullmatch(r"([^#()\s]+)(##?)c\.(?:\(([^#(),]*)\)|([^#(),\s]+))", term)
+    if match:
+        var, operator, grouped, single = match.groups()
+        slopes = grouped.split() if grouped is not None else [single]
+        if slopes:
+            return AbsorbSpec(var=var, slopes=slopes, has_intercept=operator == "##")
+    raise ValueError(f"Invalid absorb term {term!r}. Expected a group, group#c.x or group##c.(x y).")
 
 
-def _split_absorb_string(value: str) -> List[str]:
+def _split_absorb_string(value: str) -> list[str]:
     """Split an absorb string on whitespace, but not inside parentheses.
 
     This ensures ``firm_id##c.(x1 x2)`` stays as a single term.
@@ -779,7 +463,7 @@ def _split_absorb_string(value: str) -> List[str]:
     return terms
 
 
-def parse_absorb(value: str | List[str] | tuple) -> List[AbsorbSpec]:
+def parse_absorb(value: str | list | tuple) -> list[AbsorbSpec]:
     """Parse ``absorb`` argument allowing string, list, or tuple.
 
     Supports:
@@ -788,45 +472,54 @@ def parse_absorb(value: str | List[str] | tuple) -> List[AbsorbSpec]:
     - List/tuple with slope syntax: ``[("firm_id", "time_trend")]``
     - List/tuple with multiple slopes: ``[("firm_id", ["x1", "x2"])]``
     - List/tuple with intercept flag: ``[("firm_id", "time_trend", False)]``
-    - AbsorbSpec objects (passed through as-is)
+    - AbsorbSpec objects in a list or tuple (passed through as-is)
+
+    Explicit slopes must be a nonempty name or sequence of names. The optional
+    third field must be a boolean. Omit it to include the group intercept.
 
     Examples
     --------
-    ``parse_absorb("firm year")`` → ``[AbsorbSpec("firm"), AbsorbSpec("year")]``
+    ``parse_absorb("firm year")`` → ``[AbsorbSpec("firm", []), AbsorbSpec("year", [])]``
     ``parse_absorb("firm_id##c.time")`` → ``[AbsorbSpec("firm_id", ["time"])]``
     ``parse_absorb([("firm_id", "time_trend")])`` → ``[AbsorbSpec("firm_id", ["time_trend"])]``
     """
+    raw_terms: list | tuple
     if isinstance(value, str):
         raw_terms = _split_absorb_string(value)
+    elif isinstance(value, (list, tuple)):
+        raw_terms = value
     else:
-        raw_terms = list(value)
+        raise ValueError("absorb must be a string, list or tuple")
+    if not raw_terms:
+        raise ValueError("absorb must include at least one fixed effect")
 
-    result: List[AbsorbSpec] = []
+    result: list[AbsorbSpec] = []
     for item in raw_terms:
+        if isinstance(item, str):
+            result.append(_parse_slope_term(item))
+            continue
+        if isinstance(item, AbsorbSpec):
+            var, slopes, intercept = item.var, item.slopes, item.has_intercept
+        elif isinstance(item, (list, tuple)) and 1 <= len(item) <= 3:
+            var = item[0]
+            slopes = item[1] if len(item) >= 2 else []
+            if isinstance(slopes, str):
+                slopes = [slopes]
+            if len(item) >= 2 and isinstance(slopes, (list, tuple)) and not slopes:
+                raise ValueError("An explicit absorb slope list cannot be empty")
+            intercept = item[2] if len(item) == 3 else True
+        else:
+            raise ValueError("Expected an absorb term or (group, slopes, optional boolean intercept)")
+        if not isinstance(var, str) or not var.strip():
+            raise ValueError("The absorb group name must be a nonempty string")
+        if not isinstance(intercept, (bool, np.bool_)):
+            raise ValueError("The absorb intercept flag must be a boolean")
+        if not isinstance(slopes, (list, tuple)) or any(not isinstance(s, str) or not s.strip() for s in slopes):
+            raise ValueError("Each absorb slope name must be a nonempty string")
+        if not slopes and not intercept:
+            raise ValueError("An absorb term requires an intercept or at least one slope")
         if isinstance(item, AbsorbSpec):
             result.append(item)
-        elif isinstance(item, (list, tuple)):
-            # Tuple/list API: (var, slopes..., has_intercept?)
-            n = len(item)
-            if n == 0:
-                raise ValueError("Empty tuple/list in absorb specification")
-            var = str(item[0]).strip()
-            if n == 1:
-                result.append(AbsorbSpec(var=var, slopes=[], has_intercept=True))
-            elif n == 2:
-                slopes = item[1]
-                if isinstance(slopes, str):
-                    result.append(AbsorbSpec(var=var, slopes=[slopes], has_intercept=True))
-                else:
-                    result.append(AbsorbSpec(var=var, slopes=list(slopes), has_intercept=True))
-            elif n >= 3:
-                slopes = item[1]
-                has_intercept = bool(item[2])
-                if isinstance(slopes, str):
-                    result.append(AbsorbSpec(var=var, slopes=[slopes], has_intercept=has_intercept))
-                else:
-                    result.append(AbsorbSpec(var=var, slopes=list(slopes), has_intercept=has_intercept))
         else:
-            # String term: parse slope syntax
-            result.append(_parse_slope_term(str(item).strip()))
+            result.append(AbsorbSpec(var.strip(), list(slopes), bool(intercept)))
     return result

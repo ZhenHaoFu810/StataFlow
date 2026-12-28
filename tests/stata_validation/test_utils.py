@@ -3,14 +3,17 @@
 This module is deliberately self-contained. The internal comparison archive
 contains pre-generated Stata logs, vendor mirrors, and audit expectations, so
 it is not part of the public repository. Everything here works from
-self-generated synthetic data and ``.do`` text produced at run time.
+synthetic data, public datasets and ``.do`` text produced at run time.
 """
 
 from __future__ import annotations
 
+import math
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from stataflow.stata_runner import StataRunner
@@ -24,39 +27,65 @@ PROJECT_STATA_CASES = PROJECT_ROOT / "stata" / "cases" / "stata_validation"
 
 # Project-standard field-level tolerance.
 DEFAULT_RTOL = 1e-6
-DEFAULT_ATOL = 1e-8
+DEFAULT_ATOL = 0.0
 
-_B_LINE = re.compile(r"^B_(\w+)=\s*(\S+)$")
-_SE_LINE = re.compile(r"^SE_(\w+)=\s*(\S+)$")
-_E_LINE = re.compile(r"^E_(\w+)=\s*(\S+)$")
+_RESULT_LINE = re.compile(r"^(B|SE|E)_([^\s=]+)=(.*)$")
+_NUMBER = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
 _STATA_VERSION_LINE = re.compile(r"^STATAFLOW_STATA_VERSION\s+(\d+)(?:\.\d+)?$")
 
 
 def stata_float(raw: str) -> float:
-    """Convert a Stata display token to float, restoring the leading zero.
+    """Parse one finite number, rejecting ordinary and extended missing values.
 
     Stata displays numbers below 1 as ``.9318`` (and negative ones as
-    ``-.9318``); both forms are normalized before conversion.
+    ``-.9318``); both forms are accepted.
     """
     raw = raw.strip()
-    if raw.startswith("-."):
-        raw = raw.replace("-.", "-0.", 1)
-    elif raw.startswith("."):
-        raw = "0" + raw
-    return float(raw)
+    if not _NUMBER.fullmatch(raw) or not math.isfinite(value := float(raw)):
+        raise ValueError(f"Expected a finite Stata number, received {raw!r}")
+    return value
+
+
+@dataclass
+class ComparisonStats:
+    """Count scalar comparisons, including individual entries in arrays."""
+
+    count: int = 0
+    max_relative_error: float = 0.0
+    field: str = ""
+
+
+# The validation suite installs a fresh accumulator for each pytest case.
+_comparison_stats: ComparisonStats | None = None
+
+
+def assert_stata_close(actual, expected, *, name: str = "value") -> None:
+    """Check a nonempty scalar, vector or matrix under the same strict rule."""
+    a, b = np.asarray(actual, dtype=float), np.asarray(expected, dtype=float)
+    assert a.shape == b.shape and a.size, f"{name}: empty or different shapes {a.shape}, {b.shape}"
+    for i, (observed, reference) in enumerate(zip(a.flat, b.flat, strict=True)):
+        field = f"{name}[{i}]" if a.ndim else name
+        ok, message = tolerance_close(float(observed), float(reference), name=field)
+        assert ok, message
 
 
 def tolerance_close(a, b, rtol: float = DEFAULT_RTOL, atol: float = DEFAULT_ATOL, name: str = "value"):
     """Check whether two scalars agree within relative/absolute tolerance."""
-    if a is None or b is None:
-        return a == b, f"{name}: Python={a}, Stata={b}"
+    if a is None or b is None or not math.isfinite(a) or not math.isfinite(b):
+        return False, f"{name}: Python={a}, Stata={b}"
 
     diff = abs(a - b)
-    rel_diff = diff / max(abs(b), 1e-15)
+    rel_diff = diff / abs(b) if b else (0.0 if diff == 0 else math.inf)
 
     passed = diff < atol or rel_diff < rtol
+    stats = _comparison_stats
+    if stats is not None and passed:
+        stats.count += 1
+        if stats.count == 1 or rel_diff > stats.max_relative_error:
+            stats.max_relative_error = float(rel_diff)
+            stats.field = name
     msg = (
-        f"{name}: Python={a:.15f}, Stata={b:.15f}, "
+        f"{name}: Python={a:.17g}, Stata={b:.17g}, "
         f"abs_diff={diff:.2e}, rel_diff={rel_diff:.2e}, "
         f"{'PASS' if passed else 'FAIL'}"
     )
@@ -85,8 +114,8 @@ def stata_coef_dump(varnames: list[str]) -> str:
     names = " ".join(varnames)
     return (
         f"foreach v in {names} {{\n"
-        "    di as txt \"B_\" \"`v'\" \"=\" %24.16e _b[`v']\n"
-        "    di as txt \"SE_\" \"`v'\" \"=\" %24.16e _se[`v']\n"
+        '    di as txt "B_" "`v\'" "=" %24.16e _b[`v\']\n'
+        '    di as txt "SE_" "`v\'" "=" %24.16e _se[`v\']\n'
         "}\n"
     )
 
@@ -114,7 +143,10 @@ def run_stata_case(do_content: str, marker: str) -> dict:
     pass). Returns ``{"b": {...}, "se": {...}, "e": {...}, "log": str}``.
     """
     PROJECT_STATA_OUTPUT.mkdir(parents=True, exist_ok=True)
-    result = StataRunner().run_do_file(do_content, output_dir=str(PROJECT_STATA_OUTPUT))
+    # Restrict only this batch process. Fix solver and tie-breaking seeds,
+    # leaving any explicit per-case overrides in the do-file in control.
+    header = "if c(MP) set processors 1\nset seed 20261228\nset sortseed 20261228\n"
+    result = StataRunner().run_do_file(header + do_content, output_dir=str(PROJECT_STATA_OUTPUT))
     if not result.succeeded:
         raise RuntimeError(f"Stata failed: {result.error_message}")
     log = result.output_content or ""
@@ -129,17 +161,18 @@ def run_stata_case(do_content: str, marker: str) -> dict:
 
     parsed: dict = {"b": {}, "se": {}, "e": {}, "log": log}
     for stripped in lines:
-        m = _B_LINE.match(stripped)
-        if m:
-            parsed["b"][m.group(1)] = stata_float(m.group(2))
+        match = _RESULT_LINE.fullmatch(stripped)
+        if match is None:
             continue
-        m = _SE_LINE.match(stripped)
-        if m:
-            parsed["se"][m.group(1)] = stata_float(m.group(2))
-            continue
-        m = _E_LINE.match(stripped)
-        if m:
-            parsed["e"][m.group(1)] = stata_float(m.group(2))
+        prefix, name, raw = match.groups()
+        field = f"{prefix}_{name}"
+        target = parsed[prefix.lower()]
+        if name in target:
+            raise ValueError(f"Duplicate Stata result {field}")
+        try:
+            target[name] = stata_float(raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid Stata result {field}: {exc}") from exc
     return parsed
 
 
@@ -168,9 +201,7 @@ def assert_coef_alignment(
         ok, msg = tolerance_close(row.beta, st["b"][row.name], rtol=rtol, name=f"beta[{row.name}]")
         if not ok:
             failures.append(msg)
-        ok, msg = tolerance_close(
-            row.std_err, st["se"][row.name], rtol=se_rtol or rtol, name=f"se[{row.name}]"
-        )
+        ok, msg = tolerance_close(row.std_err, st["se"][row.name], rtol=se_rtol or rtol, name=f"se[{row.name}]")
         if not ok:
             failures.append(msg)
     assert not failures, "\n".join(failures)

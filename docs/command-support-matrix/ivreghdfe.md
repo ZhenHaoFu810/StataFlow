@@ -2,7 +2,10 @@
 
 ## Completeness Status
 
-**Beta** — 2SLS + GMM2S + LIML (including Fuller and k-class) + multiple FE (1+ FEs validated by Stata 17 comparison; 3+ FE covered in synthetic tests) + robust/cluster VCE + `noconstant` + `keepsingletons` + predict (`xb`/`xbd`/`residuals`/`d`/`dresiduals`/`stdp`) + first-stage diagnostics + weak-instrument diagnostics are implemented and verified. `predict(type="stdp")` supports OLS, robust, and cluster VCE. Multi-way clustering beyond 2-way and broader command options are missing.
+**Beta.** The wrapper supports 2SLS, two-step GMM, and LIML with categorical
+fixed effects. Options include Fuller and k-class estimation, robust covariance,
+one- or two-way clustering, and first-stage diagnostics. The [validation cases](#alignment-evidence)
+below identify the combinations checked against Stata 17.
 
 ## Command Target
 
@@ -16,8 +19,12 @@ from stataflow.compat.stata import ivreghdfe
 result = ivreghdfe(
     data, y="depvar",
     x_exog=["x1"], x_endog=["x2"], instruments=["z1", "z2"],
-    absorb=["firm_id", "year_id"], vce="cluster", cluster="industry"
+    absorb=["firm_id", "year_id"], vce="cluster", cluster="industry", first=True,
 )
+
+print(result.fit.f_stat, result.fit.f_pvalue)
+print(result.first_stage["x2"]["f_stat"], result.first_stage["x2"]["df_r"])
+print(result.iv.weak_identification_label, result.iv.weak_identification_stat)
 ```
 
 ## Supported Parameters
@@ -32,7 +39,7 @@ result = ivreghdfe(
 | `absorb` | `str \| list[str]` | Categorical variables to absorb (1+ supported) |
 | `vce` | `str` | `"ols"`, `"robust"`, `"cluster"` (for 1-way clustering, an FE equal to or nested in the cluster writes off `df_a` like Stata) |
 | `cluster` | `str \| list[str]` | Cluster variable(s); pass a list for 2-way cluster-robust VCE (required when `vce="cluster"`) |
-| `noconstant` | `bool` | Omit constant term |
+| `noconstant` | `bool` | Suppress the intercept. Effective fixed effects still absorb every group level. |
 | `keepsingletons` | `bool` | Retain singleton observations |
 | `first` | `bool` | If `True`, compute and return first-stage diagnostics in `result.first_stage` |
 | `estimator` | `str` | `"2sls"` (default), `"gmm2s"`, `"liml"` |
@@ -42,27 +49,81 @@ result = ivreghdfe(
 
 ## Supported Result Fields
 
-Coefficients, standard errors, t-statistics, p-values, confidence intervals, R-squared, adjusted R-squared, RMSE, absorbed degrees of freedom (`df_a`).
+The structural equation reports coefficients, standard errors, t-statistics,
+p-values, confidence intervals, a joint F test, R², adjusted R², RMSE, and absorbed
+degrees of freedom (`result.fit.df_a`). Fit statistics use the structural residuals
+after absorbing fixed effects. With clustering, the finite-sample correction uses
+the retained structural regressors and the absorbed degrees of freedom. The GMM
+weighting matrix and overidentification statistic use unadjusted moments.
 
-When `estimator="gmm2s"`, `result.hansen_j` and `result.hansen_j_df` contain the Hansen J overidentification statistic and its degrees of freedom.
+When every absorb variable has only one level, StataFlow retains its legacy
+`ivreg2` intercept convention and adds a warning. Stata's `ivreghdfe, absorb(one)`
+absorbs that intercept, so coefficient reporting, standard errors, and fit
+statistics can differ in this special case.
 
 When `estimator="liml"`, `result.liml_k` and `result.liml_lambda` contain the k-class parameter and the minimum eigenvalue.
 
-When `first=True`, `result.first_stage` contains per-endogenous-variable diagnostics:
-- `r2` — first-stage R-squared
+### First stage and rank tests
+
+With `first=True`, `result.first_stage[name]` holds the following diagnostics.
+JSON exports preserve the rows in `result.iv.first_stage` with a `name` field.
+- `r2` — first-stage R² on the within-transformed sample
 - `partial_r2` — partial R-squared (after partialling out included exogenous)
 - `shea_r2` — Shea partial R-squared (equals `partial_r2` for single endogenous variable)
 - `f_stat` — F-statistic of excluded instruments
 - `f_pvalue` — p-value of F-statistic
 - `df` — numerator degrees of freedom (number of excluded instruments)
-- `df_r` — denominator degrees of freedom
+- `df_r` — denominator degrees of freedom, equal to the cluster count minus one for a one-way clustered model
 
-Weak-instrument diagnostics are always computed and attached to the result:
-- `idstat` — Kleibergen-Paap rk LM statistic (underidentification test)
-- `iddf` — degrees of freedom for underidentification test
-- `idp` — p-value for underidentification test
-- `widstat` — Kleibergen-Paap rk Wald F statistic (weak identification test)
-- `sy_10pct`, `sy_15pct`, `sy_20pct`, `sy_25pct` — Stock-Yogo critical values for maximal IV sizes of 10%, 15%, 20%, and 25%
+The joint rank tests remain available without `first=True`. With multiple
+endogenous variables, the weak-identification F tests the least identified
+direction and generally differs from each equation's first-stage F.
+
+| Field in `result.iv` | Conventional covariance | Robust or clustered covariance |
+|---|---|---|
+| `underidentification_stat` | Anderson canonical correlation LM | Kleibergen–Paap rk LM |
+| `weak_identification_stat` | Cragg–Donald Wald F | Kleibergen–Paap rk Wald F |
+| `overidentification_stat` | Sargan | Hansen J |
+
+The underidentification test also exposes `underidentification_df` and
+`underidentification_pvalue`. The corresponding short names are `idstat`,
+`iddf`, `idp`, and `widstat` in `result.diagnostics`.
+
+Stock and Yogo's (2005) maximal-size critical values apply to the Cragg–Donald
+statistic under i.i.d. errors. StataFlow checks the 10% cutoff only for the
+conventional model. The in-memory `sy_10pct`, `sy_15pct`, `sy_20pct`, and
+`sy_25pct` attributes give reference values for one or two endogenous regressors
+and up to ten excluded instruments. Entries outside this range and those for
+Fuller-adjusted LIML are unavailable. The [lookup test](../../tests/stata_validation/test_iv_inference.py)
+compares all 152 supported cutoffs with the tables used by `ivreg2`.
+
+### Overidentification
+
+For overidentified equations, `result.iv.overidentification_label`, `overidentification_stat`,
+`overidentification_df`, and `overidentification_pvalue` identify and report the
+test. Exactly identified equations have no test. The legacy `result.hansen_j`
+and `result.hansen_j_df` GMM attributes mirror the numerical `e(j)` and `e(jdf)`
+slots, including conventional Sargan results. Use the labeled fields in
+`result.iv` for reporting and serialization.
+
+### Rank and two-way clustering
+
+The first-stage projection checks rank after scaling each column to unit length.
+An unidentified projection raises `ValueError`. With two-way clustering, subtracting
+the score covariance for the cluster intersection can yield an indefinite matrix.
+The estimator preserves the community command's reported covariance, flags the
+problem, and leaves inference unavailable for a coefficient with nonpositive
+variance. Model and identification tests use positive independent restrictions.
+The first-stage F needs the entire excluded-instrument block to be positive
+definite. Overidentification requires a full-rank positive moment covariance.
+If that condition fails, the J test is omitted and two-step GMM raises `ValueError`.
+
+When one of two cluster dimensions has fewer than three groups, the existing
+compatibility fallback emits a warning and uses the dimension with more groups.
+Read the effective cluster from `result.model.cluster_var` and the original
+request from `result.model.family_metadata["requested_cluster"]`. The effective
+dimension determines the nesting correction. Check
+`result.diagnostics.cluster_count` before interpreting those results.
 
 ## Factor Variable Support
 
@@ -82,9 +143,11 @@ The wrapper layer automatically expands Stata-style factor terms in `x_exog`, `x
 
 Unsupported factor syntax (`ib.` without level, `o.` without level, `b.` without level, time-series operators) remain hard-rejected with `ValueError`.
 
-## Postestimation (Core Estimator Layer Only)
+## Postestimation
 
-The `compat.stata` wrapper returns a `ResultSchema` object. To use `predict()`, call the core estimator (`stataflow.estimators.IVAbsorbingOLS`) directly.
+In-sample predictions are available on a fitted `IVAbsorbingOLS` or through
+`result.predict()` from the wrapper. Passing `newdata` raises `NotImplementedError`.
+JSON round trips retain the fit and diagnostics but omit the fitted model.
 
 - `predict(type="xb")`
 - `predict(type="xbd")`
@@ -100,30 +163,38 @@ The `compat.stata` wrapper returns a `ResultSchema` object. To use `predict()`, 
 
 ## Explicitly Unsupported Parameters
 
-`fstage`, `savefirst`, `savetf`, `replace`, `compact`, `pool`, `dfadj`, and all other ivreghdfe-specific options are hard-rejected via `ValueError`.
+Heterogeneous slopes inside `absorb`, `ffirst`, `partial`, and other known
+unimplemented options raise `NotImplementedError`. Unknown options such as
+`fstage`, `savefirst`, `savetf`, `pool`, and `dfadj` raise `ValueError`.
 
 ## Alignment Evidence
 
+The [live IV tests](../../tests/stata_validation/test_iv_inference.py) compare
+coefficient tables, covariance matrices, structural fit, `e(first)`, `e(idstat)`,
+`e(widstat)`, and `e(j)` with Stata 17 and the community commands `ivreghdfe`
+and `ranktest`. Synthetic designs include multiple endogenous regressors,
+two-step GMM with three excluded instruments, and nested and non-nested clusters.
+The [Card data](../../research/data/public/iv/card.csv) cover GMM and a
+rank-deficient covariance matrix with three clusters and six slopes.
 
-- Synthetic cases: Stata validation case `w2_ivreghdfe_basic`, Stata validation case `w2_ivreghdfe_cluster`
-- Real-data cases: Stata validation case `w2_ivreghdfe_real_panel`
-- Factor-syntax case: Stata validation case `a2_factor_ivreghdfe_basic` — `ivreghdfe y c.x1##i.g (x_endog = z1 z2), absorb(firm year)`
-- **First-stage diagnostics case**: Stata validation case `w7_ivreghdfe_first_basic` — `ivreghdfe y x1 (x2 = z1 z2), absorb(entity_id) first`; verifies F-statistic, partial R², and Shea R² field-level alignment
-- **2-way cluster case**: Stata validation case `w7_ivreghdfe_2way_cluster` — IV + 2 FE + 2-way cluster; slope SEs < 1e-6, _cons SE known limitation
-- **GMM2S case**: Stata validation case `w10_gmm2s_overid` — GMM2S with ols VCE; beta, SE, Hansen J < 1e-6
-- **GMM2S cluster case**: Stata validation case `w10_gmm2s_cluster` — GMM2S with cluster VCE; beta, SE, Hansen J < 1e-6
-- **LIML case**: Stata validation case `w10_liml_weak` — LIML with one absorbed FE; beta, SE, k-class < 1e-6
-- **LIML Fuller case**: Stata validation case `w10_fuller_adjust` — LIML with `fuller(1)`; beta, SE, k-class < 1e-6
-- **LIML k-class case**: Stata validation case `w10_kclass_basic` — LIML with `kclass(0.5)`; beta, SE, k-class < 1e-6
-- **Real-data GMM2S case**: Stata validation case `w10_card_gmm2s` — Card returns-to-schooling data with `absorb(south)`; beta, SE, Hansen J < 1e-6
-- **Real-data LIML case**: Stata validation case `w10_card_liml` — Card data with `absorb(south)`; beta, SE, k-class < 1e-6
-- **Weakiv synthetic case**: Stata validation case `w10_weakiv_test` — `ivreghdfe y x1 (x2 = z1 z2), absorb(entity_id)`; OLS/robust/cluster VCE; idstat, widstat, Stock-Yogo critical values < 1e-4
-- **Weakiv real-data case**: Stata validation case `w10_card_weakiv` — Card data with `absorb(south)`; idstat, widstat, Stock-Yogo critical values < 1e-4
-- **Postestimation stdp case**: Stata validation case `w11_reghdfe_stdp` — `predict(type="stdp")` for IV with OLS, robust, and cluster VCE; OLS/robust < 1e-6, cluster < 5e-3
-- Additional synthetic behavior: `tests/test_hdfe_synthetic.py` (noconstant, keepsingletons, predict consistency)
-- Source basis: public `ivreghdfe` and `ivreg2` releases
-- Validated by Stata 17 comparison for 2SLS, GMM2S, and LIML with 1+ absorbed FEs, single cluster, 2-way cluster VCE, and first-stage diagnostics
+The synthetic two-effect panel checks robust, nested one-way cluster, and
+two-way cluster estimates. Six additional designs check missing diagnostics,
+the rank of the reported covariance, and two-step GMM failures when the moment
+covariance is indefinite. The [offline tests](../../tests/test_iv_inference.py)
+cover singletons, collinearity, predictions, rescaling, and JSON round trips.
+
+### Earlier validation cases
+
+| Area | Archived case IDs |
+|---|---|
+| Absorbed 2SLS and factor expansion | `w2_ivreghdfe_basic`, `w2_ivreghdfe_cluster`, `w2_ivreghdfe_real_panel`, `a2_factor_ivreghdfe_basic` |
+| First stage and two-way clustering | `w7_ivreghdfe_first_basic`, `w7_ivreghdfe_2way_cluster` |
+| GMM2S | `w10_gmm2s_overid`, `w10_gmm2s_cluster`, `w10_card_gmm2s` |
+| LIML, Fuller and k-class | `w10_liml_weak`, `w10_fuller_adjust`, `w10_kclass_basic`, `w10_card_liml` |
+| Weak identification and prediction | `w10_weakiv_test`, `w10_card_weakiv`, `w11_reghdfe_stdp` |
 
 ## Core Implementation
 
-`src/stataflow/estimators/iv.py` (`IVAbsorbingOLS`)
+[`IVAbsorbingOLS`](../../src/stataflow/estimators/iv.py),
+[IV inference routines](../../src/stataflow/estimators/_iv_inference.py), and
+[Stock–Yogo cutoffs](../../src/stataflow/estimators/_stock_yogo.py).

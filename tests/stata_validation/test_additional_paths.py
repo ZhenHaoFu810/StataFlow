@@ -27,6 +27,7 @@ from tests.stata_validation.test_builtin_commands import (
 from tests.stata_validation.test_community_commands import _make_staggered_panel
 from tests.stata_validation.test_utils import (
     assert_coef_alignment,
+    assert_stata_close,
     run_stata_case,
     stata_coef_dump,
     tolerance_close,
@@ -66,15 +67,16 @@ def test_analytic_weights_and_listwise_deletion(stata_path):
     data["w"] = np.exp(data.x1 / 3)
     for index, column in enumerate(["y", "x2", "w"]):
         data.loc[index, column] = np.nan
-    fields = stata_coef_dump(["x1", "x2", "_cons"]) + """
+    fields = (
+        stata_coef_dump(["x1", "x2", "_cons"])
+        + """
 gen byte used = e(sample)
 forvalues i = 1/`=_N' {
     di as txt "E_used_`i'=" used[`i']
 }
 """
-    reference = _reference(
-        data, "weighted_ols", "regress y x1 x2 [aw=w], robust", fields
     )
+    reference = _reference(data, "weighted_ols", "regress y x1 x2 [aw=w], robust", fields)
     result = regress(data, "y", ["x1", "x2"], aweight="w", vce="robust")
     _check(result, reference)
     stata_mask = [reference["e"][f"used_{i}"] for i in range(1, len(data) + 1)]
@@ -95,7 +97,7 @@ def test_probit_robust_likelihood(stata_path):
     reference = _reference(data, "probit_robust", "probit y x1 x2, robust", fields)
     result = probit(data, "y", ["x1", "x2"], vce="robust")
     _check(result, reference)
-    np.testing.assert_allclose(result.fit.ll, reference["e"]["LL"], rtol=1e-6, atol=0)
+    assert_stata_close(result.fit.ll, reference["e"]["LL"], name="ll")
 
 
 def test_poisson_cluster(stata_path):
@@ -140,7 +142,9 @@ def test_ppmlhdfe_exposure(stata_path, require_ado):
     data["firm"] = np.arange(len(data), dtype=np.int64) // 10
     data["exposure"] = np.exp(data.x2 / 4)
     reference = _reference(
-        data, "ppml_exposure", "ppmlhdfe y x1, absorb(firm) exposure(exposure) vce(robust) tol(1e-12)",
+        data,
+        "ppml_exposure",
+        "ppmlhdfe y x1, absorb(firm) exposure(exposure) vce(robust) tol(1e-12)",
         stata_coef_dump(["x1"]),
     )
     result = ppmlhdfe(data, "y", ["x1"], absorb=["firm"], exposure="exposure", vce="robust", tolerance=1e-12)
@@ -227,13 +231,17 @@ foreach v of local names {
         data, "y", "id", "year", "first_treat", cluster="id", allhorizons=True, autosample=True, wtr=["size"], minn=0
     )
     assert result.sample.nobs == ref["e"]["N"]
-    names = ["tau" + row.name.removeprefix("size_h") for row in result.coefficients]
+    names = [row.name for row in result.coefficients]
     assert set(names) == ref["b"].keys() == ref["se"].keys()
     expected = [[ref["e"][f"V_{a}_{b}"] for b in names] for a in names]
-    np.testing.assert_allclose(
-        [row.beta for row in result.coefficients], [ref["b"][n] for n in names], rtol=1e-6, atol=0
+    assert_stata_close(
+        [row.beta for row in result.coefficients],
+        [ref["b"][n] for n in names],
+        name="beta",
     )
-    np.testing.assert_allclose(
-        [row.std_err for row in result.coefficients], [ref["se"][n] for n in names], rtol=1e-6, atol=0
+    assert_stata_close(
+        [row.std_err for row in result.coefficients],
+        [ref["se"][n] for n in names],
+        name="se",
     )
-    np.testing.assert_allclose(result.variance.values, expected, rtol=1e-6, atol=0)
+    assert_stata_close(result.variance.values, expected, name="V")

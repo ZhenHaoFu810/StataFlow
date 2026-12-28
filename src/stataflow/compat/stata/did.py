@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 import numpy as np
 
-from stataflow.results.result import ResultSchema
 from stataflow.compat.stata._options import reject_unsupported_options
-from stataflow.estimators import DIDImputation, EventStudyInteract, CSDID
+from stataflow.estimators import CSDID, DIDImputation, EventStudyInteract
+from stataflow.results.result import ResultSchema
 
 
 def did_imputation(
@@ -18,18 +16,18 @@ def did_imputation(
     time: str,
     first_treat: str,
     *,
-    cluster: Optional[str] = None,
+    cluster: str | None = None,
     allhorizons: bool = False,
     autosample: bool = False,
-    window: Optional[list[int]] = None,
-    minn: Optional[int] = 30,
-    controls: Optional[list[str]] = None,
-    unitcontrols: Optional[list[str]] = None,
-    timecontrols: Optional[list[str]] = None,
+    window: list[int] | None = None,
+    minn: int | None = 30,
+    controls: list[str] | None = None,
+    unitcontrols: list[str] | None = None,
+    timecontrols: list[str] | None = None,
     pretrends: int = 0,
-    wtr: Optional[list[str]] = None,
-    hetby: Optional[str] = None,
-    saveestimates: Optional[str] = None,
+    wtr: str | list[str] | None = None,
+    hetby: str | None = None,
+    saveestimates: str | None = None,
     saveweights: bool = False,
     sum: bool = False,
     **kwargs,
@@ -51,6 +49,13 @@ def did_imputation(
         Cluster variable for cluster-robust standard errors.
         Defaults to ``id`` (the unit identifier) when not provided,
         matching Stata's ``did_imputation`` default behavior.
+    allhorizons : bool, optional
+        Request separate effects by period. The default pools treated rows,
+        including when wtr or hetby is supplied.
+    wtr : str or list of str, optional
+        Treatment-weight variables. Multiple weights require a pooled fit.
+    hetby : str, optional
+        Split each treatment target by the levels observed on treated rows.
     window : list[int], optional
         Not supported in the Stata-compatible wrapper for the current target
         Stata ado (Borusyak ``did_imputation`` Nov 2023), which rejects
@@ -100,15 +105,15 @@ def eventstudyinteract(
     cohort: str,
     control_cohort: str,
     absorb: list[str],
-    event_dummies: Optional[list[str]] = None,
-    time: Optional[str] = None,
-    first_treat: Optional[str] = None,
-    horizons: Optional[list[int]] = None,
-    omit: Optional[int] = None,
-    vce: str = "ols",
-    cluster: Optional[str] = None,
-    covariates: Optional[list[str]] = None,
-    aweight: Optional[str] = None,
+    event_dummies: list[str] | None = None,
+    time: str | None = None,
+    first_treat: str | None = None,
+    horizons: list[int] | None = None,
+    omit: int | None = None,
+    vce: str | None = None,
+    cluster: str | None = None,
+    covariates: list[str] | None = None,
+    aweight: str | None = None,
     **kwargs,
 ) -> ResultSchema:
     """
@@ -118,9 +123,12 @@ def eventstudyinteract(
 
     Parameters
     ----------
+    vce, cluster : optional
+        Supplying a cluster variable selects cluster-robust inference unless
+        a conflicting variance estimator is explicitly requested.
     event_dummies : list[str], optional
-        Pre-generated relative-time dummy variable names. If provided,
-        ``time``, ``first_treat``, and ``horizons`` are ignored.
+        Pre-generated relative-time indicators. Do not mix this form with
+        the automatic time, first_treat, horizons, or omit options.
     time, first_treat, horizons, omit
         Alternative auto-generation mode. The wrapper creates dummy
         variables ``Dm{h}`` (for ``h < 0``), ``D0``, or ``Dp{h}``
@@ -134,18 +142,22 @@ def eventstudyinteract(
     df = data.copy()
 
     if event_dummies is not None:
+        if any(option is not None for option in (time, first_treat, horizons, omit)):
+            raise ValueError("event_dummies cannot be mixed with options for automatic event generation")
         used_event_dummies = list(event_dummies)
     else:
         if time is None or first_treat is None or horizons is None:
-            raise ValueError(
-                "Either event_dummies or (time, first_treat, horizons) must be provided."
-            )
+            raise ValueError("Either event_dummies or (time, first_treat, horizons) must be provided.")
+        if not horizons or len(set(horizons)) != len(horizons):
+            raise ValueError("horizons must contain distinct event times")
         if omit is not None and omit not in horizons:
             raise ValueError("omit must be one of the horizons.")
 
         used_event_dummies = []
-        rel_time = df[time] - df[first_treat]
-        rel_time = rel_time.where(df[first_treat] > 0, np.nan)
+        if any(isinstance(h, bool) or not isinstance(h, (int, np.integer)) for h in horizons):
+            raise ValueError("horizons must be integers")
+        treated = df[control_cohort].eq(0)
+        rel_time = (df[time] - df[first_treat]).where(treated, np.nan)
         rel_time = rel_time.clip(lower=min(horizons), upper=max(horizons))
 
         for h in horizons:
@@ -157,7 +169,11 @@ def eventstudyinteract(
                 col = "D0"
             else:
                 col = f"Dp{h}"
-            df[col] = (rel_time == h).astype(float)
+            if col in {y, time, first_treat, cohort, control_cohort, cluster, aweight, *absorb, *(covariates or [])}:
+                raise ValueError(f"Generated event indicator {col!r} would overwrite a model variable")
+            indicator = rel_time.eq(h).fillna(False).astype(float)
+            missing = df[time].isna() | (df[first_treat].isna() & df[control_cohort].eq(0))
+            df[col] = indicator.mask(missing)
             used_event_dummies.append(col)
 
     model = EventStudyInteract(
@@ -181,21 +197,21 @@ def csdid(
     first_treat: str,
     *,
     method: str = "reg",
-    vce: Optional[str] = None,
-    cluster: Optional[str] = None,
-    xvars: Optional[list[str]] = None,
+    vce: str | None = None,
+    cluster: str | None = None,
+    xvars: list[str] | None = None,
     notyet: bool = False,
-    window: Optional[list[int]] = None,
-    minn: Optional[int] = None,
-    gtcontrol: Optional[bool] = None,
+    window: list[int] | None = None,
+    minn: int | None = None,
+    gtcontrol: bool | None = None,
     longdiff: bool = False,
     long: bool = False,
     long2: bool = False,
     asinr: bool = False,
-    pscoretrim: Optional[float] = None,
-    saverif: Optional[str] = None,
+    pscoretrim: float | None = None,
+    saverif: str | None = None,
     wboot: bool = False,
-    rseed: Optional[int] = None,
+    rseed: int | None = None,
     pointwise: bool = False,
     **kwargs,
 ) -> CSDID:
@@ -227,9 +243,7 @@ def csdid(
         ("pointwise", pointwise),
     ):
         if value is not None and value is not False:
-            raise NotImplementedError(
-                f"{option} is a known Stata csdid option but is not implemented."
-            )
+            raise NotImplementedError(f"{option} is a known Stata csdid option but is not implemented.")
 
     reject_unsupported_options("csdid", kwargs)
 

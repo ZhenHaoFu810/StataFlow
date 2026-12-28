@@ -1,7 +1,15 @@
 # Evidence Matrix
 
-本附录矩阵汇总每个已实现命令的对外证据。  
-判定口径见 [Validation Policy](./validation-policy.md)。
+## 1.5.0 现场对照
+
+- [各组对照所用的测试文件、数据和统计量](./reproducible-validation.md#what-the-tests-compare)
+- [按命令族逐项列出的用例和执行结果](../../research/results/validation/release-1.5.0.json)
+- [数值差异及不适用的配置](../release/known-issues.md)
+- [字段级验证政策](./validation-policy.md)
+
+## 历史证据
+
+以下保留原始案例编号和当时的支持范围。旧编号与当前 pytest 用例的计数方式不同，两者不能相加。
 
 ## Summary Table
 

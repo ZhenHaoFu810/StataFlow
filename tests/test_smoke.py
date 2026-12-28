@@ -17,12 +17,14 @@ def test_import_stataflow():
 def test_import_results_module():
     """Verify results module is importable."""
     from stataflow.results import ResultSchema
+
     assert ResultSchema is not None
 
 
 def test_import_stata_runner():
     """Verify stata_runner module is importable."""
     from stataflow.stata_runner import StataRunner
+
     assert StataRunner is not None
 
 

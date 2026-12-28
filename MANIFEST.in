@@ -1,0 +1,7 @@
+# Public source distributions include runnable demos. The validation suite
+# uses public datasets with separate provenance, available in the Git tag.
+include LICENSE CITATION.cff README.md README.pypi.md README.zh-CN.md CHANGELOG.md
+include examples/README.md examples/demo_*.py
+prune tests
+prune research
+prune stata

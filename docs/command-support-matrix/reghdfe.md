@@ -2,7 +2,7 @@
 
 ## Completeness Status
 
-**Beta** — multiple categorical FE absorption (1+ FEs) is implemented, tested, and validated by Stata 17 comparison with expanded synthetic coverage. Supported postestimation includes `keepsingletons`, `noconstant`, `predict` (`xb`, `xbd`, `d`, `residuals`, `dresiduals`, `stdp`), and `estat_summarize`. The MAP (Method of Alternating Projections) kernel supports models with more than 10K FE levels that previously caused OOM under LSDV. Individual slope absorption (`absorb(var##c.slope)`) and Driscoll-Kraay panel HAC standard errors (`vce(dkraay)`) are also supported. This is still **not** a full reproduction of `reghdfe`: mobility-group DoF, individual/team FEs, and the broader `estat` ecosystem remain missing.
+**Beta**. Linear models can absorb categorical effects, group-specific slopes or both. Large categorical panels can use weighted alternating projections. The default solver also handles smaller designs with explicit dummies.
 
 ## Command Target
 
@@ -26,9 +26,12 @@ result = reghdfe(
 | `data` | `pd.DataFrame` | Input data |
 | `y` | `str` | Dependent variable |
 | `x` | `list[str]` | Independent variables |
-| `absorb` | `str \| list[str] \| list[tuple]` | Categorical variables to absorb (1+ supported). Supports slope absorption via tuples: `[("firm_id", "time_trend")]` for intercept+slope (`##c.`), `[("firm_id", "time_trend", False)]` for slope-only (`#c.`), or `[("firm_id", ["x1", "x2"])]` / `[("firm_id", ["x1", "x2"], False)]` for multiple slopes. |
+| `absorb` | `str \| list \| tuple` | Specify one or more groups. `[("firm_id", "time_trend")]` includes the group intercept (`firm_id##c.time_trend`). `[("firm_id", ["x1", "x2"], False), "year"]` absorbs two firm slopes and year effects (`firm_id#c.(x1 x2) year`). A nested tuple or list accepts a group name, optional nonempty slope names and an optional boolean intercept flag. Strings such as `"False"` and extra fields raise `ValueError`. |
 | `vce` | `str` | `"ols"`, `"robust"`, `"cluster"`, `"dkraay"` (Driscoll-Kraay panel HAC with Bartlett kernel). Use `"dkraay_<bw>"` for custom bandwidth (e.g. `"dkraay_5"`). |
 | `cluster` | `str \| list[str]` | Cluster variable(s); pass a list for 2-way cluster-robust VCE (required when `vce="cluster"`) |
+| `technique` | `str` | `"auto"`, `"map"` (categorical only) or `"lsdv"` (explicit dummies) |
+| `aweight` | `str` | Analytic weight column. Zero and missing weights are excluded before recursive singleton removal. |
+| `timevar` | `str` | Required only for Driscoll–Kraay inference. Both `"dkraay 3"` and `"dkraay_3"` mean bandwidth three, with two lags. |
 | `keepsingletons` | `bool` | If `True`, do not drop singleton observations (default `False`) |
 | `noconstant` | `bool` | If `True`, omit the constant term (default `False`) |
 | `savefe` | `bool` | If `True`, return fixed-effect alpha estimates in `result.fixed_effects` (default `False`). Incompatible with `technique="map"` and `vce="dkraay"` (which forces MAP). |
@@ -70,6 +73,14 @@ Unsupported factor syntax (`ib.` without level, `o.` without level, `b.` without
 
 `estat_summarize` is available via `stataflow.postestimation.estat_summarize()`.
 
+## Choosing a specification
+
+- `absorb="firm#c.time"` gives each firm a time slope. The model reports no intercept when none of the absorbed terms supplies one. Use `"firm##c.time"` to add firm intercepts.
+- With group intercepts the solver removes each group’s location before checking the rank of its slopes. For example, quadratic trends give the same fit with years 0–3 or 2000–2003. Avoid redundant trends. The community degrees-of-freedom rule can charge separately for proportional columns even when they span the same direction.
+- With two categorical effects, the model counts connected components in the bipartite graph of observed levels. Additional effects use the pairwise redundancy rule. A nested effect is treated separately in the cluster adjustment.
+- A fitted result returns residuals and fitted values on the original scale. With categorical effects and a reported intercept, `savefe=True` centers each effect over the estimation sample using the specified weights. Sum the mapped effects to recover `predict("d")`. Group slope coefficients are excluded from this export.
+- In a saturated model with zero residual degrees of freedom the adjusted R-squared and coefficient inference are missing. Clustered fits without any residual variation from the design are rejected.
+
 ## Planned Parameters
 
 - `group` / `individual` FE absorption
@@ -82,23 +93,7 @@ Unsupported factor syntax (`ib.` without level, `o.` without level, `b.` without
 
 ## Alignment Evidence
 
-
-- Synthetic cases: Stata validation case `p3_reghdfe_basic`, Stata validation case `p3_reghdfe_cluster`, Stata validation case `p3_reghdfe_two_fe`, Stata validation case `p3_reghdfe_keepsingletons`
-- Real-data cases: Stata validation case `p3_reghdfe_real_panel`
-- Factor-syntax cases: Stata validation case `a2_factor_reghdfe_basic` — `reghdfe y i.g##c.x1, absorb(firm year)`; Stata validation case `a2_factor_reghdfe_mixed` — `reghdfe y c.x1##i.g, absorb(firm year)`; Stata validation case `a2_factor_reghdfe_bare` — `reghdfe y x1##x2, absorb(firm year)` mapped to Stata `c.x1##c.x2`; Stata validation case `a2_factor_reghdfe_base` — `reghdfe y ib2.g##c.x1, absorb(firm year)`
-- **2-way cluster case**: Stata validation case `w7_reghdfe_2way_cluster` — synthetic 2 FE + 2-way cluster; slope SEs < 1e-6, _cons SE known limitation (~2–16%)
-- **2-way cluster real-data case**: Stata validation case `w7_reghdfe_2way_cluster_real` — `wagepan` real data; slope SEs < 1e-6
-- **savefe case**: Stata validation case `w7_reghdfe_savefe` — FE estimates field-level aligned with Stata
-- **Postestimation stdp case**: Stata validation case `w11_reghdfe_stdp` — `predict(type="stdp")` for OLS, robust, and cluster VCE; OLS/robust < 1e-6, cluster < 1e-6
-- **Slope absorption case**: Stata validation case `w12_slopes_basic` — `absorb(firm_id##c.time)` intercept+slope; coefficients/SEs < 1e-6
-- **Multi-slope case**: Stata validation case `w12_slopes_multi` — `absorb(firm_id##c.(x1 x2))`; coefficients/SEs < 1e-6
-- **Slope-only case**: Stata validation case `w12_slopes_only` — `absorb(firm_id#c.time)` pure slope; coefficients/SEs < 1e-6
-- **Slope boundary case**: Stata validation case `w12_slopes_zero` — zero-slope group handled without error
-- **Driscoll-Kraay case**: Stata validation case `w12_dkraay_basic` — `vce(dkraay)`; coefficients < 1e-6, SEs < 1e-4
-- **DK bandwidth truncation**: Stata validation case `w12_dkraay_truncate` — `T=3` panel forces bw truncation to `T-1`
-- **DK bw=1 degeneration**: Stata validation case `w12_dkraay_bw1` — `vce(dkraay 1)` equivalent to `cluster(time)`
-- Source basis: public `reghdfe` release and published methodology
-- Validated by Stata 17 comparison for 1+ absorbed FEs with OLS, single cluster, 2-way cluster, slope absorption, and Driscoll-Kraay VCE
+The [panel comparisons](../../tests/stata_validation/test_panel_inference.py) check weighted and clustered inference, disconnected panels, time-cluster redundancy, complete covariance, model F and prediction errors on synthetic and Grunfeld data. The [rank cases](../../tests/stata_validation/test_panel_rank.py) include small cluster counts and omitted intercepts. The [slope comparisons](../../tests/stata_validation/test_slope_absorption.py) check pure slopes, joint intercepts and slopes, multiple slopes and groups lacking variation. The [solver checks](../../tests/test_panel_consistency.py) additionally verify weighted identities and parity between MAP and LSDV.
 
 ## Core Implementation
 

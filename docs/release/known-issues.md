@@ -1,68 +1,32 @@
-# Known Issues
+# Known limitations in StataFlow 1.5.0
 
-This page records the non-blocking limitations of the current StataFlow
-release. The [command support matrix](../command-support-matrix/README.md) is the
-authoritative option-by-option reference.
+Check the [command matrices](../command-support-matrix/README.md) before transferring a Stata specification. The [release comparisons](../../VALIDATION.md) cover particular commands, options and inputs. A passing case establishes agreement only for the fields checked in that case. Keep the package and ado versions, the estimation sample and your exact options with your results.
 
-## Community Command Coverage
+## Differences that can affect interpretation
 
-Community commands implement documented, high-frequency subsets rather than
-every option provided by the corresponding Stata package.
+- **Factors and interactions.** Use explicit `i.` and `c.` prefixes. A bare name inside a product denotes a continuous term in the Python interface. A missing interaction cell may leave a discrete contrast unidentified. Check `nonestimable` in the margins output. New factor levels require refitting.
+- **Absorbed models.** Group-specific slopes need the dummy solver and can be expensive on long panels. Avoid duplicate trends. The community degrees-of-freedom rule checks variation one slope at a time, so a redundant second slope can consume degrees of freedom. In an eight-firm, four-period comparison, absorbing both time and twice time left the same fitted values as one trend but changed residual degrees of freedom from 15 to 7 in both implementations. For more than two fixed effects the pairwise redundancy calculation is an approximation. See [reghdfe](../command-support-matrix/reghdfe.md).
+- **Clustered inference.** Three-way clustering is unsupported. Inspect warnings for covariance adjustments and check the actual number of clusters. A singular or indefinite covariance can leave inference unavailable. For [absorbed IV](../command-support-matrix/ivreghdfe.md), if either of two dimensions has fewer than three clusters the compatibility fallback selects the larger dimension and warns. Compare `result.model.cluster_var` with `result.model.family_metadata["requested_cluster"]` before reporting the model.
+- **DID.** In [CSDID](../command-support-matrix/csdid.md#exact-zero-effects), the reference aggregation excludes exactly zero cells when nonzero cells exist. Check diagnostics before interpreting discrete outcomes. The all-zero case is a Python extension. In [DID imputation](../command-support-matrix/did-imputation.md), inspect the effective treated count, the default `minn=30` filter and omitted terms. Use `allhorizons=True` for weighted event profiles. In a pooled fit, explicit `wtr` values on untreated rows can affect standard errors through the [ado's initialization rule](../adr/ADR-0010-did-imputation-targets.md).
+- **Count models.** [PPMLHDFE](../command-support-matrix/ppmlhdfe.md) detects separation through fixed effects. It does not implement all the community simplex and ReLU routines. Check zero-only indicators when a fit fails. Predictions with effects use the estimation sample. Some at-means combinations are unavailable.
+- **Regression discontinuity.** [RD](../command-support-matrix/rdrobust.md) checks local support and identification. A small nonzero treatment jump may still be weak. Inspect the first stage and its uncertainty. For automatic fuzzy designs with treatment variation on both sides, use a fixed bandwidth or `sharpbw=True`. Kinks are unsupported. The separate `rdplot` helper supports the binning and curve settings checked in the [plot tests](../../tests/stata_validation/test_rdplot.py). Visually inspecting a binned scatter does not establish identification.
+- **Results.** Predictions and margins depend on the fitted state. A JSON round trip preserves statistical results and omits the fitted model and original input data. Sample flags and metadata can still identify observations.
 
-| Command | Status | Largest remaining gap |
+## Numerical comparisons outside the release suite
+
+The following checks help distinguish software precision from a change in the estimand. They are separate from the strict test count. No modified Stata package supplies a release reference.
+
+| Check | Observed discrepancy | How to interpret it |
 |---|---|---|
-| `reghdfe` | Beta | 3-way+ clustering, mobility-group DoF, `group`/`individual` FE |
-| `ivreghdfe` | Beta | CUE, `partial`/`fwl`, `orthog`/`endogtest`/`redundant` |
-| `ppmlhdfe` | Beta | Full `separation` methods, 3-way+ clustering, `keepsingletons` |
-| `did_imputation` | Beta | `window`, `hbalance`, `leaveout`, `avgeffectsby` |
-| `eventstudyinteract` | Beta | `covariates`, `window`, `minn`, complete matrix returns |
-| `csdid` | Beta | `method="ipw"`, `gtcontrol`, `longdiff` |
-| `rdrobust` | Beta | `deriv > 0`; exact `rdplot` bin-selection alignment |
+| DID with time slopes and one lead | The covariance of `tau0` and `pre1` near `-9.01e-6` differed by up to `1.0132e-6` relative across four seeds. | An independent dummy regression and QR calculation supports the Python covariance at `1e-9`. The original ado controls its internal fixed-effect regressions separately. [Details](../command-support-matrix/did-imputation.md#precision-of-a-separate-time-slope-comparison) |
+| Sparse DID contrast | Python returned `-0.002390372619` and the ado returned `-0.002390369879`, about `1.15e-6` relative. | A direct difference in two-period mean changes supports the Python value at `1e-10`. [Test](../../tests/test_did_imputation_covariance.py) |
+| Linear marginal effects at the means | For two continuous interaction examples, Stata's numerical differentiation produced p-values near `2.59e-56` and `6.10e-111` differing by about `1.16e-6` and `7.62e-6` relative. | The live test uses the exact linear contrast of Stata coefficients and covariance for that probability. The other fields use the margins table. [Method](../validation/reproducible-validation.md#precision-and-interpretation) |
+| Unit-specific DID slopes | A direct synthetic fit differed by `1.47e-6` relative on a p-value near `1.63e-88`. | Stata’s independent dummy regression agrees with the Python effect. The strict p-value check uses the same ado after removing the fitted nuisance component in Stata. [All four unadjusted p-values](../validation/reproducible-validation.md#precision-and-interpretation) |
+| Weighted DID tail probabilities | On a synthetic panel with two pooled targets, a change in the order of calls shifted a p-value near `2.74e-23` by `2.13e-6` relative to Python. The coefficient changed by about `2e-8` in absolute terms. | The ado uses an iterative fixed-effect solver. The live target cases reset the same random and sorting seeds before every fit to make each case reproducible in isolation. |
+| Large, nearly equal counts | In stress cases the tested Stata PPML command returned `r(430)` or rounded a small deviance to zero. | [Independent 80-digit calculations](../../tests/test_count_accuracy.py) check the Python likelihood, deviance and inference. See [count precision](../command-support-matrix/ppmlhdfe.md#large-nearly-equal-counts). |
 
-## Documented Numerical Differences
+The [1.4.0 comparison on EZUNEM](../../VALIDATION.md#version-140-validation-on-2026-12-02) also documents solver sensitivity of unit-slope interval endpoints close to zero. For comparisons on your own data, record the Stata storage type and solver settings. Review sample membership, coefficient labels and estimability before comparing numerical errors.
 
-These boundaries apply outside the strict July 2026 release snapshot or to
-display/postestimation paths not represented by the aggregate 40-case table.
+## Installing in an existing environment
 
-| Area | Observed difference | Public boundary |
-|---|---:|---|
-| `reghdfe` / `ivreghdfe` constant SE under 2-way clustering | about 2-16% | Governed by [ADR-0003](../adr/ADR-0003-lsdv-cons-se-under-multiway-cluster.md) |
-| `did_imputation` cross-period covariance under default Stata float storage | One small covariance on a two-cohort, 20-cluster panel differed by 2.31e-10 in absolute terms (1.49e-6 relative) | Reusing the Stata first-stage residuals with the Python weights reduced the absolute difference to 1.6e-15. [Public test settings](../validation/reproducible-validation.md) |
-| `did_imputation` unit-slope intervals on EZUNEM with `minn=0` | The largest relative difference was `4.08e-5` at an upper endpoint near zero with the original ado's default solver settings | Double storage and tighter weight iteration reduced the maximum to `6.34e-6`. [Comparison across solver settings](../../VALIDATION.md#version-140-validation-on-2026-12-02) |
-| `ppmlhdfe` exposure, robust slope SE | 1.21e-6 relative in the public exposure example at default solver precision | At solver tolerance 1e-12 on both sides the difference is below 2e-11 |
-| `ppmlhdfe` Pearson/deviance/working residuals | about 0.35% | `rtol=5e-3` |
-| `reghdfe` MAP clustered slope SE when clusters nest an FE | about 0.5% | `rtol=5e-3` |
-| `rdrobust` fuzzy RD SE | up to 5% synthetic; 0.5% Senate | Completed comparison, outside strict release aggregate |
-| `rdrobust` cluster / nearest-neighbor cluster SE | up to 3% | Completed comparison, outside strict release aggregate |
-| `rdrobust` automatic bandwidth paths | estimates up to 0.5%; bandwidths up to 1% | Completed comparison, outside strict release aggregate |
-
-## Unsupported Surfaces
-
-- Three-way and higher clustering is not supported.
-- Weight support is command-specific. Only commands that document `aweight`
-  accept analytic weights; other Stata weight types are not generally
-  available.
-- Most Stata-compatible estimation wrappers return `ResultSchema`; `csdid()`
-  returns a fitted `CSDID` model. Use the core estimator layer for prediction
-  and margins workflows that require a fitted model.
-- `rdrobust` kink designs (`deriv > 0`) remain unsupported.
-- The `rdplot` companion is available, but its bin-selection algorithm is not
-  claimed to reproduce Stata exactly.
-
-## Runtime Behavior
-
-When a two-way clustered covariance meat matrix is not positive
-semi-definite, affected HDFE estimators emit `RuntimeWarning` and apply the
-documented PSD correction. See
-[ADR-0004](../adr/ADR-0004-psd-fix-architecture.md).
-
-Unsupported arguments raise `ValueError` or `NotImplementedError`; they are
-never silently ignored.
-
-## Validation Boundary
-
-The July 2026 Stata 17 comparison snapshot contains `40/40` passing numerical
-cases plus one DID functional check. Full local Stata validation checks
-completed with `856 passed, 12 skipped`; the public suite completed `10/10`
-reproducible validation cases. See [VALIDATION.md](../../VALIDATION.md) for
-the formula, family maxima, and evidence links.
+Run `python -m pip check` and try `python -c "import stataflow"`. Binary wheels installed at different times can be incompatible even if dependency metadata resolves. We reproduced a `numpy.dtype size changed` error with NumPy 2.2.6 and pandas 2.0.0 on Python 3.10. For NumPy 2, use a compatible pandas build such as 2.3.3. For an analysis pinned to pandas 2.0.0, the tested minimum environment uses NumPy 1.24.0. Prefer a separate virtual environment for replication.

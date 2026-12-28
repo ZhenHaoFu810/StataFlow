@@ -4,8 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stataflow.compat.stata import did_imputation, eventstudyinteract, csdid
-from stataflow.estimators import DIDImputation, EventStudyInteract, CSDID
+from stataflow.compat.stata import csdid, did_imputation, eventstudyinteract
+from stataflow.estimators import CSDID, DIDImputation, EventStudyInteract
 from stataflow.results.result import ResultSchema
 
 
@@ -18,12 +18,14 @@ def _make_did_data(n_units=50, n_periods=5, seed=42):
     first_treat = np.repeat(first_treat, n_periods)
     treat = (pd.notna(first_treat) & (times >= first_treat)).astype(float)
     y = 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods)
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+        }
+    )
     return df
 
 
@@ -42,12 +44,14 @@ def _make_csdid_data(n_units=50, n_periods=5, seed=42):
     treat = (times >= first_treat).astype(float)
     treat[first_treat == 0] = 0
     y = 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods)
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+        }
+    )
     return df
 
 
@@ -73,9 +77,7 @@ def _make_calendar_did_data(n_units=40, n_periods=9, seed=7):
     first_treat = np.repeat(unit_ft, n_periods)
     treat = pd.notna(first_treat) & (time >= first_treat)
     y = 1.0 + 1.5 * treat.astype(float) + rng.normal(size=n_units * n_periods)
-    return pd.DataFrame(
-        {"id": units, "time": time, "y": y, "first_treat": first_treat}
-    )
+    return pd.DataFrame({"id": units, "time": time, "y": y, "first_treat": first_treat})
 
 
 def _make_relative_cohort_calendar_time(n_units=20, seed=0):
@@ -89,9 +91,7 @@ def _make_relative_cohort_calendar_time(n_units=20, seed=0):
     unit_ft[n_units // 2 :] = 5.0  # relative event time, not calendar year
     first_treat = np.repeat(unit_ft, n_periods)
     y = rng.normal(size=n_units * n_periods)
-    return pd.DataFrame(
-        {"id": units, "time": time, "y": y, "first_treat": first_treat}
-    )
+    return pd.DataFrame({"id": units, "time": time, "y": y, "first_treat": first_treat})
 
 
 def test_did_imputation_delegation():
@@ -152,7 +152,8 @@ def test_did_imputation_calendar_cohort_nonzero():
         time="time",
         first_treat="first_treat",
         allhorizons=True,
-        autosample=True, minn=0,  # 20 treated units per event in this coding fixture.
+        autosample=True,
+        minn=0,  # 20 treated units per event in this coding fixture.
     )
     assert res.sample.nobs > 0
     assert res.coefficients
@@ -169,9 +170,7 @@ def test_did_imputation_allows_future_cohort_beyond_max_time():
     # All treated units are not-yet-treated throughout; may error for no post cells
     # but must NOT be the "same units as time" scale error.
     try:
-        did_imputation(
-            df, y="y", id="id", time="time", first_treat="first_treat", autosample=True
-        )
+        did_imputation(df, y="y", id="id", time="time", first_treat="first_treat", autosample=True)
     except ValueError as exc:
         assert "same units as time" not in str(exc)
 
@@ -190,9 +189,7 @@ def test_did_imputation_allows_skipped_calendar_period_in_cohort():
     treat = pd.notna(first_treat) & (time >= first_treat)
     y = 1.0 + 1.2 * treat.astype(float) + rng.normal(size=len(units))
     df = pd.DataFrame({"id": units, "time": time, "y": y, "first_treat": first_treat})
-    res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat", allhorizons=True, minn=0
-    )
+    res = did_imputation(df, y="y", id="id", time="time", first_treat="first_treat", allhorizons=True, minn=0)
     assert res.sample.nobs > 0
     assert any(np.isfinite(c.beta) for c in res.coefficients)
 
@@ -215,12 +212,20 @@ def test_did_imputation_unsupported_kwargs():
 def test_eventstudyinteract_delegation():
     df = _make_eventstudy_data()
     res = eventstudyinteract(
-        df, y="y", event_dummies=["dm2", "dm1", "d0", "dp1"],
-        cohort="first_treat", control_cohort="never_treat", absorb=["id", "time"]
+        df,
+        y="y",
+        event_dummies=["dm2", "dm1", "d0", "dp1"],
+        cohort="first_treat",
+        control_cohort="never_treat",
+        absorb=["id", "time"],
     )
     direct = EventStudyInteract(
-        df, y="y", event_dummies=["dm2", "dm1", "d0", "dp1"],
-        cohort="first_treat", control_cohort="never_treat", absorb=["id", "time"]
+        df,
+        y="y",
+        event_dummies=["dm2", "dm1", "d0", "dp1"],
+        cohort="first_treat",
+        control_cohort="never_treat",
+        absorb=["id", "time"],
     ).fit()
     assert res.model.command == "eventstudyinteract"
     assert len(res.coefficients) == len(direct.coefficients)
@@ -230,9 +235,13 @@ def test_eventstudyinteract_unsupported_kwargs():
     df = _make_eventstudy_data()
     with pytest.raises(ValueError, match="Unsupported arguments"):
         eventstudyinteract(
-            df, y="y", event_dummies=["dm2"],
-            cohort="first_treat", control_cohort="never_treat", absorb=["id"],
-            graph=True
+            df,
+            y="y",
+            event_dummies=["dm2"],
+            cohort="first_treat",
+            control_cohort="never_treat",
+            absorb=["id"],
+            graph=True,
         )
 
 
@@ -267,9 +276,7 @@ def test_csdid_float_period_labels_match_integer_periods():
         first_treat="first_treat",
     ).estat("event")
 
-    assert [row.name for row in float_result.coefficients] == [
-        row.name for row in integer_result.coefficients
-    ]
+    assert [row.name for row in float_result.coefficients] == [row.name for row in integer_result.coefficients]
     np.testing.assert_allclose(
         [row.beta for row in float_result.coefficients],
         [row.beta for row in integer_result.coefficients],
@@ -323,7 +330,7 @@ def test_csdid_unfitted_model_result_raises_clear_error():
     model = CSDID(df, y="y", id="id", time="time", first_treat="first_treat")
     message = "Model has not been fitted. Call fit() first."
     with pytest.raises(ValueError) as exc_info:
-        model.result
+        _ = model.result
     assert str(exc_info.value) == message
     with pytest.raises(ValueError) as exc_info:
         model.summary()
@@ -346,10 +353,18 @@ def test_csdid_notyet_option_uses_not_yet_treated_controls():
     """notyet=True should be a supported csdid option for method='reg'."""
     df = _make_csdid_data(n_units=200, n_periods=6)
     res_default = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
     ).estat("event")
     res_notyet = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         notyet=True,
     ).estat("event")
     assert res_notyet.model.command == "csdid"
@@ -357,7 +372,7 @@ def test_csdid_notyet_option_uses_not_yet_treated_controls():
     notyet_names = [c.name for c in res_notyet.coefficients]
     assert default_names != notyet_names or any(
         not np.isclose(left.beta, right.beta)
-        for left, right in zip(res_default.coefficients, res_notyet.coefficients)
+        for left, right in zip(res_default.coefficients, res_notyet.coefficients, strict=True)
     )
 
 
@@ -380,7 +395,11 @@ def test_csdid_known_unimplemented_options_are_explicit():
     ):
         with pytest.raises(NotImplementedError, match=next(iter(option))):
             csdid(
-                df, y="y", id="id", time="time", first_treat="first_treat",
+                df,
+                y="y",
+                id="id",
+                time="time",
+                first_treat="first_treat",
                 **option,
             )
 
@@ -401,19 +420,29 @@ def test_eventstudyinteract_auto_generation():
     df["Dp1"] = (rel_time == 1).astype(float)
     # Legacy mode with explicit dummies (same set as auto-generation, omitting -1)
     res_legacy = eventstudyinteract(
-        df, y="y", event_dummies=["Dm2", "D0", "Dp1"],
-        cohort="first_treat", control_cohort="never_treat",
-        absorb=["id", "time"], vce="ols"
+        df,
+        y="y",
+        event_dummies=["Dm2", "D0", "Dp1"],
+        cohort="first_treat",
+        control_cohort="never_treat",
+        absorb=["id", "time"],
+        vce="ols",
     )
     # Auto-generation mode
     res_auto = eventstudyinteract(
-        df, y="y", time="time", first_treat="first_treat",
-        horizons=[-2, -1, 0, 1], omit=-1,
-        cohort="first_treat", control_cohort="never_treat",
-        absorb=["id", "time"], vce="ols"
+        df,
+        y="y",
+        time="time",
+        first_treat="first_treat",
+        horizons=[-2, -1, 0, 1],
+        omit=-1,
+        cohort="first_treat",
+        control_cohort="never_treat",
+        absorb=["id", "time"],
+        vce="ols",
     )
     assert len(res_auto.coefficients) == len(res_legacy.coefficients)
-    for c_auto, c_legacy in zip(res_auto.coefficients, res_legacy.coefficients):
+    for c_auto, c_legacy in zip(res_auto.coefficients, res_legacy.coefficients, strict=True):
         assert c_auto.name == c_legacy.name
         assert pytest.approx(c_auto.beta, abs=1e-10) == c_legacy.beta
 
@@ -457,10 +486,17 @@ def test_eventstudyinteract_auto_generation_cluster():
     """Auto-generation mode with cluster VCE."""
     df = _make_eventstudy_data(n_units=100, n_periods=8)
     res = eventstudyinteract(
-        df, y="y", time="time", first_treat="first_treat",
-        horizons=[-2, -1, 0, 1, 2], omit=-1,
-        cohort="first_treat", control_cohort="never_treat",
-        absorb=["id", "time"], vce="cluster", cluster="id"
+        df,
+        y="y",
+        time="time",
+        first_treat="first_treat",
+        horizons=[-2, -1, 0, 1, 2],
+        omit=-1,
+        cohort="first_treat",
+        control_cohort="never_treat",
+        absorb=["id", "time"],
+        vce="cluster",
+        cluster="id",
     )
     assert res.model.command == "eventstudyinteract"
     assert len(res.coefficients) == 4  # -2, 0, 1, 2 (omit -1)
@@ -478,12 +514,14 @@ def test_csdid_not_yet_treated_fallback():
     first_treat = np.repeat(first_treat, n_periods)
     treat = (times >= first_treat).astype(float)
     y = 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods)
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+        }
+    )
     # Should run without error using not-yet-treated as control
     model = csdid(df, y="y", id="id", time="time", first_treat="first_treat")
     res = model.estat("event")
@@ -536,6 +574,7 @@ def test_csdid_notyet_includes_never_treated_units(method):
 # Edge-case / synthetic tests (Package 005)
 # ---------------------------------------------------------------------------
 
+
 def test_did_imputation_autosample_non_imputable():
     """autosample=True should drop non-imputable units and still produce results."""
     rng = np.random.default_rng(99)
@@ -545,16 +584,13 @@ def test_did_imputation_autosample_non_imputable():
     times = np.tile(np.arange(n_periods), n_units)
     # Cohort 2 treated: some units have no control observations
     # (unit 0 is treated at time 2, but we drop its pre-treatment rows)
-    first_treat = np.repeat(
-        rng.choice([np.nan, 2], size=n_units, p=[0.5, 0.5]), n_periods
-    )
+    first_treat = np.repeat(rng.choice([np.nan, 2], size=n_units, p=[0.5, 0.5]), n_periods)
     treat = (pd.notna(first_treat) & (times >= first_treat)).astype(float)
     y = 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods)
     df = pd.DataFrame({"id": units, "time": times, "y": y, "first_treat": first_treat})
 
     # With autosample=True, should succeed even with non-imputable units
-    res = did_imputation(df, y="y", id="id", time="time", first_treat="first_treat",
-                         autosample=True)
+    res = did_imputation(df, y="y", id="id", time="time", first_treat="first_treat", autosample=True)
     assert res.model.command == "did_imputation"
     assert len(res.coefficients) > 0
 
@@ -571,15 +607,22 @@ def test_did_imputation_missing_data_drops():
 
 def test_did_imputation_sample_mask_nobs_consistency():
     """sample_mask length must equal n_input_rows and sum to nobs after autosample."""
-    df = pd.DataFrame({
-        "id": [0, 0, 1, 1, 2],
-        "time": [0, 1, 0, 1, 1],
-        "y": [1.0, 1.0, 1.0, 1.0, 2.0],
-        "first_treat": [np.nan, np.nan, 1, 1, 1],
-    })
+    df = pd.DataFrame(
+        {
+            "id": [0, 0, 1, 1, 2],
+            "time": [0, 1, 0, 1, 1],
+            "y": [1.0, 1.0, 1.0, 1.0, 2.0],
+            "first_treat": [np.nan, np.nan, 1, 1, 1],
+        }
+    )
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=True, minn=0,  # Unit 1 contributes one imputable treated row.
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        autosample=True,
+        minn=0,  # Unit 1 contributes one imputable treated row.
     )
     assert len(res.sample.sample_mask) == len(df)
     assert sum(res.sample.sample_mask) == res.sample.nobs == 4
@@ -587,12 +630,14 @@ def test_did_imputation_sample_mask_nobs_consistency():
 
 def test_did_imputation_first_treat_missing_is_never_treated():
     """Missing first_treat identifies never-treated units; finite values identify cohorts."""
-    df = pd.DataFrame({
-        "id": [0, 0, 1, 1, 2, 2, 3, 3],
-        "time": [0, 1, 0, 1, 0, 1, 0, 1],
-        "y": [1.0, 1.0, 1.0, 1.2, 2.0, 2.2, 3.0, 3.2],
-        "first_treat": [np.nan, np.nan, 0, 0, -1, -1, 1, 1],
-    })
+    df = pd.DataFrame(
+        {
+            "id": [0, 0, 1, 1, 2, 2, 3, 3],
+            "time": [0, 1, 0, 1, 0, 1, 0, 1],
+            "y": [1.0, 1.0, 1.0, 1.2, 2.0, 2.2, 3.0, 3.2],
+            "first_treat": [np.nan, np.nan, 0, 0, -1, -1, 1, 1],
+        }
+    )
     model = DIDImputation(df, y="y", id="id", time="time", first_treat="first_treat")
     res = model.fit(autosample=True, saveestimates="effect", minn=0)
 
@@ -600,22 +645,34 @@ def test_did_imputation_first_treat_missing_is_never_treated():
     assert model.saveestimates_[never_treated].isna().all()
 
     ever_treated_post = df["first_treat"].notna() & (df["time"] >= df["first_treat"])
-    assert model.saveestimates_[ever_treated_post].notna().all()
+    # Cohorts 0 and -1 have no untreated periods for their unit effects.
+    # Autosample cannot impute these observations and the saved effect is missing.
+    assert model.saveestimates_.notna().equals(ever_treated_post & np.asarray(res.sample.sample_mask))
+    assert model.saveestimates_.dropna().index.tolist() == [7]
+    assert model.saveestimates_.iloc[7] == pytest.approx(0.2)
+    assert res.sample.group_count == 2
 
     assert len(res.coefficients) > 0
 
 
 def test_did_imputation_first_treat_missing_never_treated():
     """Rows with missing first_treat are treated as never-treated controls."""
-    df = pd.DataFrame({
-        "id": [0, 0, 1, 1, 2, 2],
-        "time": [0, 1, 0, 1, 0, 1],
-        "y": [1.0, 1.0, 1.0, 1.0, 2.0, 2.0],
-        "first_treat": [np.nan, np.nan, 1, 1, np.nan, np.nan],
-    })
+    df = pd.DataFrame(
+        {
+            "id": [0, 0, 1, 1, 2, 2],
+            "time": [0, 1, 0, 1, 0, 1],
+            "y": [1.0, 1.0, 1.0, 1.0, 2.0, 2.0],
+            "first_treat": [np.nan, np.nan, 1, 1, np.nan, np.nan],
+        }
+    )
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=True, minn=0,
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        autosample=True,
+        minn=0,
     )
     # Rows 4 and 5 (id 2) have missing first_treat and are kept as never-treated.
     missing_rows = df["first_treat"].isna()
@@ -625,15 +682,22 @@ def test_did_imputation_first_treat_missing_never_treated():
 
 def test_did_imputation_negative_zero_time_values():
     """Panels with negative or zero time values must be handled correctly."""
-    df = pd.DataFrame({
-        "id": [0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
-        "time": [-2, -1, 0, 1, 2, -2, -1, 0, 1, 2],
-        "y": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0],
-        "first_treat": [np.nan, np.nan, np.nan, np.nan, np.nan, 1, 1, 1, 1, 1],
-    })
+    df = pd.DataFrame(
+        {
+            "id": [0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+            "time": [-2, -1, 0, 1, 2, -2, -1, 0, 1, 2],
+            "y": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0],
+            "first_treat": [np.nan, np.nan, np.nan, np.nan, np.nan, 1, 1, 1, 1, 1],
+        }
+    )
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=True, minn=0,
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        autosample=True,
+        minn=0,
     )
     # id=0 is never-treated; id=1 is treated at time 1.
     assert len(res.coefficients) > 0
@@ -658,9 +722,13 @@ def test_eventstudyinteract_single_cohort():
     df["never_treat"] = df["first_treat"].isna().astype(float)
 
     res = eventstudyinteract(
-        df, y="y", event_dummies=["d0", "dp1"],
-        cohort="first_treat", control_cohort="never_treat",
-        absorb=["id", "time"], vce="ols"
+        df,
+        y="y",
+        event_dummies=["d0", "dp1"],
+        cohort="first_treat",
+        control_cohort="never_treat",
+        absorb=["id", "time"],
+        vce="ols",
     )
     assert res.model.command == "eventstudyinteract"
     assert len(res.coefficients) == 2
@@ -679,12 +747,14 @@ def test_csdid_missing_data_drops():
 
 def test_csdid_unbalanced_panel_skips_empty_group_time_cells():
     """CSDID must not return a successful empty fit when no ATT(g,t) is estimable."""
-    df = pd.DataFrame({
-        "id": [1, 1, 2, 2, 3, 3],
-        "time": [1, 2, 1, 2, 1, 2],
-        "first_treat": [2, 2, 0, 0, 0, 0],
-        "y": [1.0, np.nan, 3.0, 4.0, 5.0, 6.0],
-    })
+    df = pd.DataFrame(
+        {
+            "id": [1, 1, 2, 2, 3, 3],
+            "time": [1, 2, 1, 2, 1, 2],
+            "first_treat": [2, 2, 0, 0, 0, 0],
+            "y": [1.0, np.nan, 3.0, 4.0, 5.0, 6.0],
+        }
+    )
 
     # Treated unit has missing y in post period → no estimable ATT cells.
     with pytest.raises(ValueError, match="no group-time ATT|N=0|not estimable"):
@@ -693,12 +763,14 @@ def test_csdid_unbalanced_panel_skips_empty_group_time_cells():
 
 def test_csdid_rejects_single_period_empty_fit():
     """Single-period panel cannot produce estimable ATT; must not look fitted."""
-    df = pd.DataFrame({
-        "id": [1, 2],
-        "time": [2000, 2000],
-        "first_treat": [0, 2000],
-        "y": [1.0, 2.0],
-    })
+    df = pd.DataFrame(
+        {
+            "id": [1, 2],
+            "time": [2000, 2000],
+            "first_treat": [0, 2000],
+            "y": [1.0, 2.0],
+        }
+    )
     with pytest.raises(ValueError, match="no group-time ATT|N=0|not estimable|post-treatment"):
         csdid(df, y="y", id="id", time="time", first_treat="first_treat")
 
@@ -745,7 +817,11 @@ def test_did_imputation_allhorizons_false():
     """Default allhorizons=False should report a single aggregate tau coefficient."""
     df = _make_did_data(n_units=50, n_periods=5)
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         allhorizons=False,
     )
     names = [c.name for c in res.coefficients]
@@ -758,15 +834,17 @@ def test_did_imputation_allhorizons_true():
     df["time"] = df["time"] + 2001
     df.loc[df["first_treat"] > 0, "first_treat"] += 2001
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         allhorizons=True,
     )
     names = [c.name for c in res.coefficients]
     # Should contain tau0, tau1, ... (non-negative event-time horizons)
     horizons = {int(name.replace("tau", "")) for name in names}
-    assert all(h >= 0 for h in horizons), (
-        f"allhorizons=True should only include non-negative horizons, got {names}"
-    )
+    assert all(h >= 0 for h in horizons), f"allhorizons=True should only include non-negative horizons, got {names}"
     assert "tau0" in names
 
 
@@ -776,11 +854,19 @@ def test_did_imputation_allhorizons_more_horizons_than_default():
     df["time"] = df["time"] + 2001
     df.loc[df["first_treat"] > 0, "first_treat"] += 2001
     res_default = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         allhorizons=False,
     )
     res_all = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         allhorizons=True,
     )
     default_names = {c.name for c in res_default.coefficients}
@@ -805,8 +891,13 @@ def test_did_imputation_provenance_with_explicit_options():
     """Explicit options must be reflected in stata_command."""
     df = _make_did_data(n_units=50, n_periods=5)
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        allhorizons=True, autosample=True,
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        allhorizons=True,
+        autosample=True,
     )
     cmd = res.provenance.stata_command
     assert "allhorizons" in cmd, f"stata_command should include allhorizons when enabled: {cmd}"
@@ -817,6 +908,7 @@ def test_did_imputation_provenance_with_explicit_options():
 # ---------------------------------------------------------------------------
 # window / minn support (Package C)
 # ---------------------------------------------------------------------------
+
 
 def test_did_imputation_window_restricts_horizons():
     """The Python-native estimator supports window-based horizon filtering."""
@@ -851,13 +943,22 @@ def test_did_imputation_minn_skips_small_horizons():
     """minn should skip horizons with fewer imputable observations than threshold."""
     df = _make_did_data(n_units=50, n_periods=5)
     res_default = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         allhorizons=True,
     )
     # Moderate minn reduces horizons but still leaves a nonempty surface.
     res_minn = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        allhorizons=True, minn=5,
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        allhorizons=True,
+        minn=5,
     )
     assert len(res_minn.coefficients) <= len(res_default.coefficients), (
         "minn should reduce or equal the number of reported horizons"
@@ -866,8 +967,13 @@ def test_did_imputation_minn_skips_small_horizons():
     # Extreme minn that would empty the surface must fail closed (not a silent empty fit).
     with pytest.raises(ValueError, match="no coefficients"):
         did_imputation(
-            df, y="y", id="id", time="time", first_treat="first_treat",
-            allhorizons=True, minn=10_000,
+            df,
+            y="y",
+            id="id",
+            time="time",
+            first_treat="first_treat",
+            allhorizons=True,
+            minn=10_000,
         )
 
 
@@ -885,7 +991,11 @@ def test_did_imputation_wrapper_rejects_window_for_current_ado():
     df = _make_did_data(n_units=50, n_periods=5)
     with pytest.raises(NotImplementedError, match="window"):
         did_imputation(
-            df, y="y", id="id", time="time", first_treat="first_treat",
+            df,
+            y="y",
+            id="id",
+            time="time",
+            first_treat="first_treat",
             window=[0, 2],
         )
 
@@ -894,7 +1004,11 @@ def test_did_imputation_provenance_with_minn():
     """minn must appear in stata_command when explicitly set."""
     df = _make_did_data(n_units=50, n_periods=5)
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         minn=5,
     )
     cmd = res.provenance.stata_command
@@ -904,6 +1018,7 @@ def test_did_imputation_provenance_with_minn():
 # ---------------------------------------------------------------------------
 # Wave 9: controls / unitcontrols / timecontrols (Phase A)
 # ---------------------------------------------------------------------------
+
 
 def test_did_imputation_controls_basic():
     """controls should adjust Y0 and produce reasonable tau estimates."""
@@ -921,34 +1036,39 @@ def test_did_imputation_controls_basic():
     x2 = rng.normal(size=n_units * n_periods)
     y = 1.0 + 0.5 * x1 - 0.3 * x2 + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "x1": x1,
-        "x2": x2,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "x1": x1,
+            "x2": x2,
+        }
+    )
 
     # Without controls
     res_no_ctrl = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         autosample=True,
     )
     # With controls
     res_ctrl = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         controls=["x1", "x2"],
         autosample=True,
     )
 
-    # Both should produce coefficients
-    assert len(res_ctrl.coefficients) > 0
-    # Point estimates should differ (controls matter)
-    for c_ctrl, c_no in zip(res_ctrl.coefficients, res_no_ctrl.coefficients):
-        if c_ctrl.name == c_no.name:
-            # Not asserting exact equality, just that controls change things
-            assert c_ctrl.beta != pytest.approx(c_no.beta, abs=1e-10) or True
+    assert res_ctrl.variance.row_names == ["tau", "x1", "x2"]
+    assert res_ctrl.coefficients[0].beta != pytest.approx(res_no_ctrl.coefficients[0].beta, abs=1e-10)
 
 
 def test_did_imputation_unitcontrols_basic():
@@ -965,16 +1085,22 @@ def test_did_imputation_unitcontrols_basic():
     z = rng.normal(size=n_units * n_periods)
     y = 1.0 + 0.4 * z + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "z": z,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "z": z,
+        }
+    )
 
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         unitcontrols=["z"],
         autosample=True,
     )
@@ -997,16 +1123,22 @@ def test_did_imputation_timecontrols_basic():
     w = rng.normal(size=n_units * n_periods)
     y = 1.0 + 0.4 * w + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "w": w,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "w": w,
+        }
+    )
 
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         timecontrols=["w"],
         autosample=True,
     )
@@ -1029,17 +1161,23 @@ def test_did_imputation_controls_collinear():
     x_const = np.zeros(n_units * n_periods)
     x_const[:] = 5.0
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "x_const": x_const,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "x_const": x_const,
+        }
+    )
 
     with pytest.raises(ValueError, match="collinear"):
         did_imputation(
-            df, y="y", id="id", time="time", first_treat="first_treat",
+            df,
+            y="y",
+            id="id",
+            time="time",
+            first_treat="first_treat",
             controls=["x_const"],
             autosample=True,
         )
@@ -1061,18 +1199,24 @@ def test_did_imputation_all_three_controls():
     w = rng.normal(size=n_units * n_periods)
     y = 1.0 + 0.3 * x + 0.2 * z + 0.1 * w + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "x": x,
-        "z": z,
-        "w": w,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "x": x,
+            "z": z,
+            "w": w,
+        }
+    )
 
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         controls=["x"],
         unitcontrols=["z"],
         timecontrols=["w"],
@@ -1084,6 +1228,7 @@ def test_did_imputation_all_three_controls():
 # ---------------------------------------------------------------------------
 # Wave 9: pretrends (Phase B)
 # ---------------------------------------------------------------------------
+
 
 def test_did_imputation_pretrends_basic():
     """pretrends should detect pre-treatment violations and not change tau point estimates."""
@@ -1097,29 +1242,38 @@ def test_did_imputation_pretrends_basic():
     treat = (pd.notna(first_treat) & (times >= first_treat)).astype(float)
 
     # Introduce a pretreatment trend: y increases by 0.2 per period before treatment
-    pre_trend = np.where(
-        (first_treat > 0) & (times < first_treat),
-        0.2 * (times - (first_treat - 3)),
-        0.0
-    )
+    pre_trend = np.where((first_treat > 0) & (times < first_treat), 0.2 * (times - (first_treat - 3)), 0.0)
     y = 1.0 + pre_trend + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+        }
+    )
 
     # Without pretrends
     did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        allhorizons=True, autosample=True,
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        allhorizons=True,
+        autosample=True,
     )
     # With pretrends
     res_pre = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        allhorizons=True, autosample=True, pretrends=2,
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        allhorizons=True,
+        autosample=True,
+        pretrends=2,
     )
 
     # Pretrend coefficients should exist
@@ -1149,16 +1303,24 @@ def test_did_imputation_pretrends_no_violation():
     treat = (pd.notna(first_treat) & (times >= first_treat)).astype(float)
     y = 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+        }
+    )
 
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        allhorizons=True, autosample=True, pretrends=2,
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        allhorizons=True,
+        autosample=True,
+        pretrends=2,
     )
 
     pre_coeffs = [c for c in res.coefficients if c.name.startswith("pre")]
@@ -1191,17 +1353,26 @@ def test_did_imputation_pretrends_with_controls():
     x = rng.normal(size=n_units * n_periods)
     y = 1.0 + 0.5 * x + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "x": x,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "x": x,
+        }
+    )
 
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        controls=["x"], allhorizons=True, autosample=True, pretrends=2,
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        controls=["x"],
+        allhorizons=True,
+        autosample=True,
+        pretrends=2,
     )
 
     pre_names = [c.name for c in res.coefficients if c.name.startswith("pre")]
@@ -1227,23 +1398,36 @@ def test_did_imputation_wtr_basic():
     w = np.repeat(unit_weights, n_periods)
     w[pd.isna(first_treat)] = 0.0
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "w": w,
-    })
-
-    # Without wtr (simple average), use allhorizons=True to match wtr mode
-    res_simple = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=True, allhorizons=True,
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "w": w,
+        }
     )
-    # With wtr (forces event-study mode)
+
+    # Request the same event profile for both weight conventions.
+    res_simple = did_imputation(
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        autosample=True,
+        allhorizons=True,
+    )
+    # Treatment weights do not implicitly request an event profile.
     res_wtr = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=True, wtr="w",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        autosample=True,
+        wtr="w",
+        allhorizons=True,
     )
 
     simple_values = [c.beta for c in res_simple.coefficients]
@@ -1253,7 +1437,7 @@ def test_did_imputation_wtr_basic():
     assert len(wtr_values) > 0
     assert len(simple_values) == len(wtr_values)
     # Weighted and unweighted should differ (because w is not uniform)
-    for sv, wv in zip(simple_values, wtr_values):
+    for sv, wv in zip(simple_values, wtr_values, strict=True):
         assert sv != pytest.approx(wv, abs=1e-10)
 
 
@@ -1272,17 +1456,25 @@ def test_did_imputation_hetby_basic():
     true_effect = np.where(group == 1, 1.5, 2.5)
     y = 1.0 + true_effect * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "group": group,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "group": group,
+        }
+    )
 
     res = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=True, hetby="group", minn=0,
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        autosample=True,
+        hetby="group",
+        minn=0,
     )
 
     # Should have coefficients for each group
@@ -1308,12 +1500,14 @@ def test_did_imputation_saveestimates():
     treat = (pd.notna(first_treat) & (times >= first_treat)).astype(float)
     y = 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+        }
+    )
 
     model = DIDImputation(df, y="y", id="id", time="time", first_treat="first_treat")
     model.fit(autosample=True, saveestimates="effect")
@@ -1322,10 +1516,10 @@ def test_did_imputation_saveestimates():
     assert hasattr(model, "saveestimates_")
     assert len(model.saveestimates_) == len(df)
 
-    # For treated observations, effect should equal Y - Y0
-    ever_treated = df["first_treat"] > 0
-    saved_effect = model.saveestimates_[ever_treated]
-    assert saved_effect.notna().all()
+    # Only treated periods receive effects, including for ever-treated units.
+    post = df.time.ge(df.first_treat)
+    assert model.saveestimates_.notna().equals(post)
+    assert model.saveestimates_[df.first_treat.notna() & ~post].isna().all()
 
     # For control observations (missing first_treat), effect should be NaN
     control = df["first_treat"].isna()
@@ -1344,12 +1538,14 @@ def test_did_imputation_saveweights():
     treat = (pd.notna(first_treat) & (times >= first_treat)).astype(float)
     y = 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+        }
+    )
 
     model = DIDImputation(df, y="y", id="id", time="time", first_treat="first_treat")
     res = model.fit(autosample=True, saveweights=True, cluster="id")
@@ -1381,19 +1577,14 @@ def test_did_imputation_weights_project_out_controls_and_fixed_effects():
         first_treat="first_treat",
     )
     treated = df["first_treat"].notna() & (df["time"] >= df["first_treat"])
-    control = ~treated
     effective = treated & (df["time"] == df["first_treat"])
 
-    weights = model._compute_imputation_weights(
-        df,
-        effective,
-        control,
-        "id",
-        "time",
-        controls=["x"],
-    )
+    with pytest.warns(UserWarning, match="Collinear"):
+        model.fit(allhorizons=True, controls=["x"], saveweights=True, minn=0)
+    weights = model.saveweights_["tau0"]
+    np.testing.assert_allclose(weights[treated], effective[treated].astype(float) / effective.sum(), atol=1e-11)
 
-    demeaned_x = df["x"] - df.loc[control, "x"].mean()
+    demeaned_x = df["x"] - df.loc[~treated, "x"].mean()
     assert float(np.dot(weights, demeaned_x)) == pytest.approx(0.0, abs=1e-11)
     assert weights.groupby(df["id"]).sum().abs().max() < 1e-11
     assert weights.groupby(df["time"]).sum().abs().max() < 1e-11
@@ -1414,23 +1605,39 @@ def test_did_imputation_sum_option():
     w = np.ones(n_units * n_periods)
     w[(first_treat == 3) & (times >= 3)] = 2.0
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "w": w,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "w": w,
+        }
+    )
 
     # With sum=True (no normalization)
     res_sum = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=False, wtr="w", sum=True, minn=0,
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        autosample=False,
+        wtr="w",
+        sum=True,
+        minn=0,
     )
     # With default (normalized weights)
     res_norm = did_imputation(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        autosample=False, wtr="w", sum=False, minn=0,
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        autosample=False,
+        wtr="w",
+        sum=False,
+        minn=0,
     )
 
     # Sum and normalized should differ
@@ -1445,8 +1652,13 @@ def test_did_imputation_sum_autosample_mutual_exclusion():
     df = _make_did_data()
     with pytest.raises(ValueError, match="sum cannot be combined with autosample"):
         did_imputation(
-            df, y="y", id="id", time="time", first_treat="first_treat",
-            autosample=True, sum=True,
+            df,
+            y="y",
+            id="id",
+            time="time",
+            first_treat="first_treat",
+            autosample=True,
+            sum=True,
         )
 
 
@@ -1462,26 +1674,34 @@ def test_did_imputation_multiple_wtr_rejects_multi_horizon():
     treat = (pd.notna(first_treat) & (times >= first_treat)).astype(float)
     y = 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "w1": 1.0,
-        "w2": 2.0,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "w1": 1.0,
+            "w2": 2.0,
+        }
+    )
 
-    # Default allhorizons=False still yields horizons [0,1,2,3] for cohort 3
+    # Multiple weight targets may be pooled, but cannot be split by horizon.
     with pytest.raises(ValueError, match="Multiple wtr variables cannot be combined"):
         did_imputation(
-            df, y="y", id="id", time="time", first_treat="first_treat",
+            df,
+            y="y",
+            id="id",
+            time="time",
+            first_treat="first_treat",
             wtr=["w1", "w2"],
+            allhorizons=True,
         )
 
 
 # ---------------------------------------------------------------------------
 # Wave 9 Phase D: csdid method="dr"
 # ---------------------------------------------------------------------------
+
 
 def test_csdid_dr_basic():
     """csdid with method='drimp' should produce results with covariates."""
@@ -1500,17 +1720,24 @@ def test_csdid_dr_basic():
     x = rng.normal(size=n_units * n_periods)
     y = 1.0 + 0.5 * x + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "x": x,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "x": x,
+        }
+    )
 
     res = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        method="drimp", xvars=["x"],
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        method="drimp",
+        xvars=["x"],
     ).estat("event")
     assert res is not None
     assert len(res.coefficients) > 0
@@ -1518,48 +1745,26 @@ def test_csdid_dr_basic():
     assert any("Tp" in n or "Post" in n for n in names)
 
 
-def test_csdid_dr_vs_reg():
-    """When OR is correctly specified, drimp and reg should give similar results."""
-    rng = np.random.default_rng(71)
-    n_units = 300
-    n_periods = 6
-    units = np.repeat(np.arange(n_units), n_periods)
-    times = np.tile(np.arange(n_periods), n_units)
-    # Use 0 for never-treated to match Stata's csdid convention
-    first_treat = rng.choice([0, 3], size=n_units)
-    first_treat = np.repeat(first_treat, n_periods)
-    treat = (times >= first_treat).astype(float)
-    treat[first_treat == 0] = 0
+@pytest.mark.parametrize(
+    ("method", "beta", "se", "pvalue"),
+    [
+        ("drimp", -0.17963457078126976, 0.08752214756768661, 0.04012623908770993),
+        ("dripw", -0.17956125784047575, 0.0875619040988625, 0.040298328745538216),
+    ],
+)
+@pytest.mark.parametrize("ascending", [True, False])
+def test_csdid_dr_ezunem_stata_reference(method, beta, se, pvalue, ascending):
+    """Stata 17 estat simple after csdid luclms x on the EZUNEM panel."""
+    from pathlib import Path
 
-    x = rng.normal(size=n_units * n_periods)
-    # Linear model: OR is correctly specified
-    y = 1.0 + 0.5 * x + 2.0 * treat + rng.normal(size=n_units * n_periods)
-
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "x": x,
-    })
-
-    res_reg = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        method="reg",
-    ).estat("event")
-    res_dr = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        method="drimp", xvars=["x"],
-    ).estat("event")
-
-    # Compare Post_avg (or any common coefficient)
-    reg_post = next((c.beta for c in res_reg.coefficients if c.name == "Post_avg"), None)
-    dr_post = next((c.beta for c in res_dr.coefficients if c.name == "Post_avg"), None)
-
-    assert reg_post is not None
-    assert dr_post is not None
-    # Allow 10% difference since DR and reg are different estimators
-    assert abs(reg_post - dr_post) < 0.5 * abs(reg_post)
+    path = Path(__file__).resolve().parents[1] / "research/data/public/did/ezunem_prepared.dta"
+    data = pd.read_stata(path).sort_values(["city", "year"])
+    data["x"] = data.groupby("city")["luclms"].transform("first")
+    data = data.sort_values(["city", "year"], ascending=[ascending, True])
+    row = (
+        csdid(data, "luclms", "city", "year", "first_treat", method=method, xvars=["x"]).estat("simple").coefficients[0]
+    )
+    np.testing.assert_allclose([row.beta, row.std_err, row.p_value], [beta, se, pvalue], rtol=1e-6, atol=0.0)
 
 
 def test_csdid_dr_without_never_treated():
@@ -1575,17 +1780,24 @@ def test_csdid_dr_without_never_treated():
     y = 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods)
     x = rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-        "x": x,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+            "x": x,
+        }
+    )
 
     model = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
-        method="drimp", xvars=["x"],
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
+        method="drimp",
+        xvars=["x"],
     )
     res = model.estat("event")
     assert len(res.coefficients) > 0
@@ -1596,7 +1808,11 @@ def test_csdid_dr_requires_xvars():
     df = _make_csdid_data()
     with pytest.raises(ValueError, match="requires xvars"):
         csdid(
-            df, y="y", id="id", time="time", first_treat="first_treat",
+            df,
+            y="y",
+            id="id",
+            time="time",
+            first_treat="first_treat",
             method="drimp",
         )
 
@@ -1605,11 +1821,16 @@ def test_csdid_dr_requires_xvars():
 # Wave 9 Phase E: csdid aggtype
 # ---------------------------------------------------------------------------
 
+
 def test_csdid_agg_simple():
     """csdid estat simple should produce a single overall ATT estimate."""
     df = _make_csdid_data(n_units=200, n_periods=6)
     model = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
     )
     res = model.estat("simple")
     assert res.model.command == "csdid"
@@ -1632,15 +1853,21 @@ def test_csdid_agg_group():
     treat[first_treat == 0] = 0
     y = 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods)
 
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+        }
+    )
 
     model = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
     )
     res = model.estat("group")
     names = [c.name for c in res.coefficients]
@@ -1655,7 +1882,11 @@ def test_csdid_agg_calendar():
     """csdid estat calendar should produce one coefficient per calendar time."""
     df = _make_csdid_data(n_units=200, n_periods=6)
     model = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
     )
     res = model.estat("calendar")
     names = [c.name for c in res.coefficients]
@@ -1669,15 +1900,25 @@ def test_csdid_agg_pretrend():
     """csdid estat pretrend should return a ResultSchema with a valid joint test."""
     df = _make_csdid_data(n_units=200, n_periods=6)
     model = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
     )
     res = model.estat("pretrend")
     assert res.model.command == "csdid"
     assert res.provenance.stata_command == "csdid_estat pretrend"
     assert res.fit.df_model > 0
-    assert np.isfinite(res.fit.f_stat)
-    assert np.isfinite(res.fit.f_pvalue)
-    assert 0 <= res.fit.f_pvalue <= 1
+    assert res.fit.model_test == "Wald chi2"
+    assert res.fit.model_df_num == res.did.pretrend_df
+    assert res.fit.model_df_den is res.fit.df_resid is None
+    assert res.fit.f_stat is res.fit.f_pvalue is None
+    assert res.fit.model_stat == res.did.pretrend_stat
+    assert res.fit.model_pvalue == res.did.pretrend_pvalue
+    assert np.isfinite(res.fit.model_stat)
+    assert np.isfinite(res.fit.model_pvalue)
+    assert 0 <= res.fit.model_pvalue <= 1
 
 
 def _make_csdid_custom_cluster_data(seed=812):
@@ -1707,14 +1948,8 @@ def _manual_csdid_cluster_cov(model, influence):
 
 def _csdid_agg_influence(model, pairs):
     """Rebuild the unit-level IF used by a CSDID aggregation."""
-    ag_rif = np.array([
-        [model._rifgt[pair][unit] for pair in pairs]
-        for unit in model._units
-    ])
-    ag_wt = np.array([
-        [model._rifwt[pair][unit] for pair in pairs]
-        for unit in model._units
-    ])
+    ag_rif = np.array([[model._rifgt[pair][unit] for pair in pairs] for unit in model._units])
+    ag_wt = np.array([[model._rifwt[pair][unit] for pair in pairs] for unit in model._units])
     estimate, rif = model._aggte(ag_rif, ag_wt)
     return estimate, rif - estimate
 
@@ -1722,14 +1957,16 @@ def _csdid_agg_influence(model, pairs):
 def test_csdid_custom_cluster_simple_uses_clustered_influence():
     df = _make_csdid_custom_cluster_data()
     model = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         cluster="region",
     )
 
     result = model.estat("simple")
-    post_treatment_pairs = [
-        pair for pair in model._group_time_att if pair[1] >= pair[0]
-    ]
+    post_treatment_pairs = [pair for pair in model._group_time_att if pair[1] >= pair[0]]
     expected_beta, influence = _csdid_agg_influence(model, post_treatment_pairs)
     expected_cov = _manual_csdid_cluster_cov(model, influence)
 
@@ -1742,7 +1979,11 @@ def test_csdid_custom_cluster_simple_uses_clustered_influence():
 def test_csdid_custom_cluster_multi_coefficient_aggregations_use_full_cluster_vce(aggtype):
     df = _make_csdid_custom_cluster_data()
     model = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         cluster="region",
     )
 
@@ -1776,24 +2017,25 @@ def test_csdid_custom_cluster_multi_coefficient_aggregations_use_full_cluster_vc
 def test_csdid_custom_cluster_pretrend_uses_clustered_joint_covariance():
     df = _make_csdid_custom_cluster_data()
     model = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         cluster="region",
     )
 
     result = model.estat("pretrend")
-    pre_pairs = sorted(
-        pair for pair in model._group_time_att if pair[1] < pair[0]
-    )
+    pre_pairs = sorted(pair for pair in model._group_time_att if pair[1] < pair[0])
     estimates = np.array([model._group_time_att[pair][0] for pair in pre_pairs])
-    influence = np.column_stack([
-        [model._rifgt[pair][unit] - model._group_time_att[pair][0] for unit in model._units]
-        for pair in pre_pairs
-    ])
+    influence = np.column_stack(
+        [[model._rifgt[pair][unit] - model._group_time_att[pair][0] for unit in model._units] for pair in pre_pairs]
+    )
     expected_cov = _manual_csdid_cluster_cov(model, influence)
     expected_wald = float(estimates @ np.linalg.pinv(expected_cov) @ estimates)
 
     assert result.fit.df_model == len(pre_pairs)
-    assert np.isclose(result.fit.f_stat, expected_wald, rtol=1e-12, atol=1e-12)
+    assert np.isclose(result.fit.model_stat, expected_wald, rtol=1e-12, atol=1e-12)
 
 
 def test_csdid_agg_event_default():
@@ -1802,7 +2044,11 @@ def test_csdid_agg_event_default():
     model = csdid(df, y="y", id="id", time="time", first_treat="first_treat")
     res_default = model.estat("event")
     res_event = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
     ).estat("event")
     # Both should produce the same coefficient names
     names_default = [c.name for c in res_default.coefficients]
@@ -1824,14 +2070,23 @@ def test_eventstudyinteract_weighted_matches_unweighted_when_weights_unity():
     df = _make_eventstudy_data(n_units=60, n_periods=6)
     df["w"] = 1.0
     unweighted = EventStudyInteract(
-        df, y="y", event_dummies=["dm2", "dm1", "d0", "dp1"],
-        cohort="first_treat", control_cohort="never_treat", absorb=["id", "time"]
+        df,
+        y="y",
+        event_dummies=["dm2", "dm1", "d0", "dp1"],
+        cohort="first_treat",
+        control_cohort="never_treat",
+        absorb=["id", "time"],
     ).fit(vce="ols")
     weighted = EventStudyInteract(
-        df, y="y", event_dummies=["dm2", "dm1", "d0", "dp1"],
-        cohort="first_treat", control_cohort="never_treat", absorb=["id", "time"], weights="w"
+        df,
+        y="y",
+        event_dummies=["dm2", "dm1", "d0", "dp1"],
+        cohort="first_treat",
+        control_cohort="never_treat",
+        absorb=["id", "time"],
+        weights="w",
     ).fit(vce="ols")
-    for u, w in zip(unweighted.coefficients, weighted.coefficients):
+    for u, w in zip(unweighted.coefficients, weighted.coefficients, strict=True):
         assert np.isclose(u.beta, w.beta, rtol=1e-10)
         assert np.isclose(u.std_err, w.std_err, rtol=1e-10)
 
@@ -1841,9 +2096,13 @@ def test_eventstudyinteract_wrapper_aweight():
     df = _make_eventstudy_data(n_units=60, n_periods=6)
     df["w"] = np.abs(np.random.default_rng(42).normal(1, 0.3, size=len(df)))
     res = eventstudyinteract(
-        df, y="y", event_dummies=["dm2", "dm1", "d0", "dp1"],
-        cohort="first_treat", control_cohort="never_treat", absorb=["id", "time"],
-        aweight="w"
+        df,
+        y="y",
+        event_dummies=["dm2", "dm1", "d0", "dp1"],
+        cohort="first_treat",
+        control_cohort="never_treat",
+        absorb=["id", "time"],
+        aweight="w",
     )
     assert res.model.command == "eventstudyinteract"
     assert len(res.coefficients) > 0
@@ -1854,12 +2113,21 @@ def test_eventstudyinteract_weighted_changes_coefficients():
     df = _make_eventstudy_data(n_units=80, n_periods=6)
     df["w"] = np.where(df["time"] > 2, 2.0, 0.5)
     unweighted = EventStudyInteract(
-        df, y="y", event_dummies=["dm2", "dm1", "d0", "dp1"],
-        cohort="first_treat", control_cohort="never_treat", absorb=["id", "time"]
+        df,
+        y="y",
+        event_dummies=["dm2", "dm1", "d0", "dp1"],
+        cohort="first_treat",
+        control_cohort="never_treat",
+        absorb=["id", "time"],
     ).fit(vce="ols")
     weighted = EventStudyInteract(
-        df, y="y", event_dummies=["dm2", "dm1", "d0", "dp1"],
-        cohort="first_treat", control_cohort="never_treat", absorb=["id", "time"], weights="w"
+        df,
+        y="y",
+        event_dummies=["dm2", "dm1", "d0", "dp1"],
+        cohort="first_treat",
+        control_cohort="never_treat",
+        absorb=["id", "time"],
+        weights="w",
     ).fit(vce="ols")
     betas_u = np.array([c.beta for c in unweighted.coefficients])
     betas_w = np.array([c.beta for c in weighted.coefficients])
@@ -1879,12 +2147,14 @@ def test_csdid_rejects_inconsistent_first_treat():
     treat = (times >= first_treat).astype(float)
     treat[first_treat == 0] = 0
     y = 1.0 + 2.0 * treat + rng.normal(size=n_units * n_periods)
-    df = pd.DataFrame({
-        "id": units,
-        "time": times,
-        "y": y,
-        "first_treat": first_treat,
-    })
+    df = pd.DataFrame(
+        {
+            "id": units,
+            "time": times,
+            "y": y,
+            "first_treat": first_treat,
+        }
+    )
     with pytest.raises(ValueError, match="not constant within unit"):
         csdid(df, y="y", id="id", time="time", first_treat="first_treat")
 
@@ -1896,7 +2166,11 @@ def test_csdid_cluster_missing_dropped():
     # Units 0-4 have missing cluster values for all their rows
     df.loc[df["id"] < 5, "cluster"] = np.nan
     model = csdid(
-        df, y="y", id="id", time="time", first_treat="first_treat",
+        df,
+        y="y",
+        id="id",
+        time="time",
+        first_treat="first_treat",
         cluster="cluster",
     )
     res = model.estat("event")
@@ -1916,6 +2190,10 @@ def test_csdid_cluster_varies_within_unit():
     df.loc[(df["id"] == 0) & (df["time"] == 1), "cluster"] = 999
     with pytest.raises(ValueError, match="cluster variable varies within unit"):
         csdid(
-            df, y="y", id="id", time="time", first_treat="first_treat",
+            df,
+            y="y",
+            id="id",
+            time="time",
+            first_treat="first_treat",
             cluster="cluster",
         )

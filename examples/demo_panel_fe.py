@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+
 from stataflow.compat.stata import areg, xtreg_fe
 
 # Synthetic panel data
@@ -18,13 +19,15 @@ x1 = rng.normal(0, 1, n)
 x2 = rng.normal(0, 1, n)
 y = fe_u + 0.8 * x1 - 0.4 * x2 + rng.normal(0, 1, n)
 
-df = pd.DataFrame({
-    "y": y,
-    "x1": x1,
-    "x2": x2,
-    "unit_id": units,
-    "period": periods,
-})
+df = pd.DataFrame(
+    {
+        "y": y,
+        "x1": x1,
+        "x2": x2,
+        "unit_id": units,
+        "period": periods,
+    }
+)
 
 # Within (fixed effects) estimator with cluster VCE
 print("xtreg_fe: unit fixed effects with cluster VCE")

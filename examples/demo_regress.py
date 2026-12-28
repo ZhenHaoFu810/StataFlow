@@ -2,18 +2,21 @@
 
 import numpy as np
 import pandas as pd
+
 from stataflow.compat.stata import regress
 
 # Synthetic data
 rng = np.random.default_rng(42)
 n = 200
 
-df = pd.DataFrame({
-    "y": rng.normal(0, 1, n),
-    "x1": rng.normal(0, 1, n),
-    "x2": rng.normal(0, 1, n),
-    "cluster_id": rng.integers(1, 21, size=n),
-})
+df = pd.DataFrame(
+    {
+        "y": rng.normal(0, 1, n),
+        "x1": rng.normal(0, 1, n),
+        "x2": rng.normal(0, 1, n),
+        "cluster_id": rng.integers(1, 21, size=n),
+    }
+)
 
 # OLS with robust SE
 print("regress, vce(robust)")

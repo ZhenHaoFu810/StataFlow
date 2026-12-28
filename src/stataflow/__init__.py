@@ -4,41 +4,40 @@ The package provides a Stata-compatible command layer and native Python
 estimators, with field-level dual-run verification where Stata 17 is available.
 """
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 # Core estimators (Python-native API)
-from .estimators import (
-    OLS,
-    FixedEffectsOLS,
-    AbsorbingOLS,
-    IV2SLS,
-    IVAbsorbingOLS,
-    Logit,
-    Probit,
-    Poisson,
-    PPMLHDFE,
-    DIDImputation,
-    EventStudyInteract,
-    CSDID,
-    RDRobust,
-)
-
 # Stata compatibility commands
 from .compat.stata import (
-    regress,
-    xtreg_fe,
     areg,
-    reghdfe,
-    ivregress_2sls,
-    ivreghdfe,
-    logit,
-    probit,
-    poisson,
-    ppmlhdfe,
+    csdid,
     did_imputation,
     eventstudyinteract,
-    csdid,
+    ivreghdfe,
+    ivregress_2sls,
+    logit,
+    poisson,
+    ppmlhdfe,
+    probit,
     rdrobust,
+    reghdfe,
+    regress,
+    xtreg_fe,
+)
+from .estimators import (
+    CSDID,
+    IV2SLS,
+    OLS,
+    PPMLHDFE,
+    AbsorbingOLS,
+    DIDImputation,
+    EventStudyInteract,
+    FixedEffectsOLS,
+    IVAbsorbingOLS,
+    Logit,
+    Poisson,
+    Probit,
+    RDRobust,
 )
 
 __all__ = [

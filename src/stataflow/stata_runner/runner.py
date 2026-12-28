@@ -23,8 +23,6 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Optional
-
 
 # An empty default keeps the public package independent of a maintainer's
 # machine. Set STATA_PATH or pass custom_path for nonstandard installations.
@@ -40,6 +38,7 @@ def _common_stata_directories() -> list[str]:
     versions = ("Stata17",)
     return [os.path.join(root, version) for root in roots if root for version in versions]
 
+
 # Fallback paths to try if default is not found
 FALLBACK_STATA_NAMES = [
     "StataMP-64.exe",
@@ -54,12 +53,13 @@ FALLBACK_STATA_NAMES = [
 @dataclass
 class StataResult:
     """Result from a Stata execution."""
+
     exit_code: int
-    stata_return_code: Optional[int] = None
-    log_file: Optional[str] = None
-    output_file: Optional[str] = None
-    output_content: Optional[str] = None
-    error_message: Optional[str] = None
+    stata_return_code: int | None = None
+    log_file: str | None = None
+    output_file: str | None = None
+    output_content: str | None = None
+    error_message: str | None = None
 
     @property
     def process_exit_code(self) -> int:
@@ -79,7 +79,7 @@ class StataExecutionError(RuntimeError):
     """Raised when a Stata do-file terminates with a Stata return code."""
 
 
-def _parse_stata_return_code(log_content: Optional[str]) -> Optional[int]:
+def _parse_stata_return_code(log_content: str | None) -> int | None:
     """Parse a terminal Stata return code from the end of a batch log.
 
     Stata's ``/e do`` mode can return an OS exit code of zero even when the
@@ -98,23 +98,23 @@ def _parse_stata_return_code(log_content: Optional[str]) -> Optional[int]:
     return None
 
 
-def find_stata_executable(custom_path: Optional[str] = None) -> str:
+def find_stata_executable(custom_path: str | None = None) -> str:
     """
     Find Stata 17 executable.
-    
+
     Args:
         custom_path: Optional custom path to Stata executable.
-        
+
     Returns:
         Path to Stata executable.
-        
+
     Raises:
         FileNotFoundError: If Stata executable cannot be found.
     """
     # Try custom path first
     if custom_path and os.path.isfile(custom_path):
         return custom_path
-    
+
     # Try the documented environment override.
     environment_path = os.environ.get("STATA_PATH")
     if environment_path and os.path.isfile(environment_path):
@@ -124,7 +124,7 @@ def find_stata_executable(custom_path: Optional[str] = None) -> str:
     # it, while keeping its public default machine-independent.
     if DEFAULT_STATA_PATH and os.path.isfile(DEFAULT_STATA_PATH):
         return DEFAULT_STATA_PATH
-    
+
     # Try common Stata installation directories
     searched_dirs = []
     for stata_base in _common_stata_directories():
@@ -134,13 +134,13 @@ def find_stata_executable(custom_path: Optional[str] = None) -> str:
                 candidate = os.path.join(stata_base, name)
                 if os.path.isfile(candidate):
                     return candidate
-    
+
     # Try PATH
     for name in FALLBACK_STATA_NAMES:
         path = shutil.which(name)
         if path:
             return path
-    
+
     raise FileNotFoundError(
         f"Cannot find Stata executable. "
         f"Tried STATA_PATH, custom_path, "
@@ -152,19 +152,19 @@ def find_stata_executable(custom_path: Optional[str] = None) -> str:
 class StataRunner:
     """
     Run Stata 17 do-files in batch mode and collect their logs.
-    
+
     Generates .do files, executes them, and collects output.
     """
 
-    def __init__(self, stata_path: Optional[str] = None):
+    def __init__(self, stata_path: str | None = None):
         """
         Initialize StataRunner.
-        
+
         Args:
             stata_path: Optional path to Stata executable.
         """
         self.stata_path = stata_path
-        self._resolved_path: Optional[str] = None
+        self._resolved_path: str | None = None
 
     @property
     def resolved_stata_path(self) -> str:
@@ -187,7 +187,7 @@ class StataRunner:
     def run_do_file(
         self,
         do_content: str,
-        output_dir: Optional[str] = None,
+        output_dir: str | None = None,
         timeout: int = 300,
         raise_on_stata_error: bool = False,
     ) -> StataResult:
@@ -209,7 +209,9 @@ class StataRunner:
         """
         directory = Path(output_dir).resolve() if output_dir else Path(__file__).resolve().parents[3] / "stata/output"
         directory.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile("w", encoding="utf-8", dir=directory, prefix="run_", suffix=".do", delete=False) as script:
+        with NamedTemporaryFile(
+            "w", encoding="utf-8", dir=directory, prefix="run_", suffix=".do", delete=False
+        ) as script:
             script.write(do_content)
         log_path = Path(script.name).with_suffix(".log")
         stata_args = self._build_stata_args(script.name)
@@ -239,8 +241,7 @@ class StataRunner:
             error_message = None
             if stata_return_code is not None:
                 error_message = (
-                    f"Stata do-file terminated with r({stata_return_code}); "
-                    f"process exit code was {result.returncode}."
+                    f"Stata do-file terminated with r({stata_return_code}); process exit code was {result.returncode}."
                 )
                 if raise_on_stata_error:
                     raise StataExecutionError(error_message)
@@ -257,13 +258,9 @@ class StataRunner:
                 error_message=error_message,
             )
         except subprocess.TimeoutExpired as exc:
-            raise StataExecutionError(
-                f"Stata execution timed out after {timeout}s"
-            ) from exc
+            raise StataExecutionError(f"Stata execution timed out after {timeout}s") from exc
         except OSError as exc:
-            raise StataExecutionError(
-                f"Unexpected error while running Stata: {exc}"
-            ) from exc
+            raise StataExecutionError(f"Unexpected error while running Stata: {exc}") from exc
 
     def generate_min_do(self) -> str:
         """Generate a minimal .do file for smoke testing."""

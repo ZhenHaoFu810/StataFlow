@@ -2,27 +2,39 @@
 AbsorbingOLS estimator - aligned with Stata's areg and reghdfe commands.
 
 Implements linear regression with absorbed categorical fixed effects
-using the LSDV (Least Squares Dummy Variable) approach.
+using dense dummy regression or alternating projections.
 Supports single and multiple absorption variables.
 """
 
 from __future__ import annotations
 
+import re
+import warnings as python_warnings
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
-from scipy.stats import t as t_dist, f as f_dist
-from typing import Optional
-from types import SimpleNamespace
+from scipy.stats import f as f_dist
+from scipy.stats import t as t_dist
+
 from stataflow.estimators._absorb_spec import AbsorbSpec
+from stataflow.estimators._absorption import absorb_columns, absorbed_rank, group_anchors, solve_design
+from stataflow.estimators._sample import estimation_frame, normalize_aweights, numeric_weights, retained_positions
+from stataflow.estimators._vce_utils import (
+    compute_cluster_meat,
+    compute_multiway_cluster_vce,
+    fix_psd_reghdfe,
+    panel_wald,
+)
 from stataflow.results.result import (
-    ResultSchema,
-    ModelInfo,
-    SampleInfo,
-    FitInfo,
     CoefficientRow,
-    VarianceInfo,
     DiagnosticsInfo,
+    FitInfo,
+    ModelInfo,
     ProvenanceInfo,
+    ResultSchema,
+    SampleInfo,
+    VarianceInfo,
 )
 
 
@@ -59,8 +71,8 @@ class AbsorbingOLS:
         missing: str = "drop",
         drop_singletons: bool = True,
         technique: str = "auto",
-        weights: Optional[np.ndarray] = None,
-        weight_type: Optional[str] = None,
+        weights: np.ndarray | None = None,
+        weight_type: str | None = None,
     ):
         self.data = data
         self.y = y
@@ -74,42 +86,41 @@ class AbsorbingOLS:
             # Parse slope syntax if present
             if "#c." in absorb or "##c." in absorb:
                 from stataflow.compat.stata.factor_variables import parse_absorb
+
                 absorb_specs = parse_absorb(absorb)
                 self._reghdfe_mode = True  # slope syntax → reghdfe semantics
             else:
                 absorb_specs = [AbsorbSpec(var=absorb, slopes=[], has_intercept=True)]
                 self._reghdfe_mode = False
-        elif len(absorb) > 0 and isinstance(absorb[0], AbsorbSpec):
-            absorb_specs = list(absorb)
-            self._reghdfe_mode = True  # list of AbsorbSpec → reghdfe semantics
         else:
+            if not absorb:
+                raise ValueError("absorb must include at least one fixed effect")
             absorb_specs = [
-                AbsorbSpec(var=v, slopes=[], has_intercept=True) for v in absorb
+                spec if isinstance(spec, AbsorbSpec) else AbsorbSpec(var=spec, slopes=[], has_intercept=True)
+                for spec in absorb
             ]
-            # Any list input (even length 1) triggers reghdfe semantics for
-            # backward compatibility with direct AbsorbingOLS(..., absorb=[...])
             self._reghdfe_mode = True
 
         self.absorb_specs = absorb_specs
         self.absorb_vars = [spec.var for spec in absorb_specs]
-        self.add_constant = add_constant
+        self.add_constant = add_constant and any(spec.has_intercept for spec in absorb_specs)
         self.missing = missing
         self.drop_singletons = drop_singletons
+        if technique not in ("auto", "lsdv", "map"):
+            raise ValueError("technique must be 'auto', 'lsdv', or 'map'")
         self.technique = technique
         self._weights_input = weights
         self._weight_type = weight_type
-        self._weights: Optional[np.ndarray] = None
+        self._weights: np.ndarray | None = None
 
         # Internal state
-        self._design_matrix: Optional[np.ndarray] = None
-        self._dep_var: Optional[np.ndarray] = None
-        self._sample_mask: Optional[list[bool]] = None
+        self._dep_var: np.ndarray
+        self._residuals: np.ndarray
+        self._effects: dict[str, pd.Series] | None = None
         self._coef_names: list[str] = []
         self._collinear_dropped: list[str] = []
-        self._absorb_var_levels: list[list] = []
         self._n_input_rows: int = 0
         self._df_a: float = 0.0
-        self._cluster_arr: Optional[np.ndarray] = None
         self._cluster_arrs: list[np.ndarray] = []
         self._cluster_vars: list[str] = []
 
@@ -118,12 +129,9 @@ class AbsorbingOLS:
 
         # Fitted state
         self._is_fitted: bool = False
-        self._beta_full: Optional[np.ndarray] = None
-        self._cov_full: Optional[np.ndarray] = None
-        self._T: Optional[np.ndarray] = None
-        self._beta_reported: Optional[np.ndarray] = None
-        self._cov_reported: Optional[np.ndarray] = None
-        self._result: Optional[ResultSchema] = None
+        self._beta_reported: np.ndarray | None = None
+        self._cov_reported: np.ndarray | None = None
+        self._result: ResultSchema | None = None
 
     def _use_map(self, fe_info: list[dict]) -> bool:
         """Decide whether to use MAP iterative absorption."""
@@ -131,382 +139,41 @@ class AbsorbingOLS:
             return True
         if self.technique == "lsdv":
             return False
-        # Weighted HDFE requires weighted partial-out; MAP currently ignores
-        # weights, so fall back to LSDV when weights are present (VCE-005).
-        if self._weights_input is not None:
+        if any(info["slopes"] for info in fe_info):
             return False
-        # auto: use MAP if total FE levels would exceed LSDV comfort threshold
-        total_fe_levels = sum(info["num_levels"] for info in fe_info)
-        return total_fe_levels > 5000
+        # QR on thousands of dummy columns is expensive even for short panels.
+        total = sum(int(info["num_levels"]) for info in fe_info)
+        return total > 128 or self._n_input_rows * total > 1_000_000
 
-    def _drop_singletons(self, df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
-        """
-        Iteratively drop singleton observations across all absorb variables.
-
-        Also drops observations in absorb groups that lack sufficient variation
-        to estimate slopes (needs at least 2 distinct observations per slope
-        combination).
-
-        Returns
-        -------
-        df_filtered : pd.DataFrame
-            DataFrame with singletons removed.
-        num_dropped : int
-            Total number of singleton observations dropped.
-        """
-        num_dropped = 0
-        changed = True
-
-        while changed:
-            changed = False
-            for spec in self.absorb_specs:
-                var = spec.var
-                counts = df[var].value_counts()
-                # Basic singletons: groups with only 1 observation
-                singletons = counts[counts == 1].index.tolist()
-                # Slope singletons: groups with slopes but < 2 obs
-                if spec.slopes:
-                    for group_val, group_size in counts.items():
-                        if group_size < 2 and group_val not in singletons:
-                            singletons.append(group_val)
-                if singletons:
-                    mask = ~df[var].isin(singletons)
-                    n_before = len(df)
-                    df = df[mask].copy()
-                    n_after = len(df)
-                    num_dropped += (n_before - n_after)
-                    changed = True
-
-        return df, num_dropped
-
-    def _detect_collinearity(
-        self, X: np.ndarray, names: list[str]
-    ) -> tuple[np.ndarray, list[str], list[int]]:
+    def _detect_collinearity(self, X: np.ndarray, names: list[str]) -> tuple[np.ndarray, list[str], list[int]]:
         from stataflow.estimators._vce_utils import detect_collinear_columns
+
         return detect_collinear_columns(X, names)
 
     @staticmethod
-    def _aitken_accelerate(
-        x_n: np.ndarray, x_n1: np.ndarray, x_n2: np.ndarray
-    ) -> np.ndarray:
-        """Vector Aitken Δ² acceleration (Macleod 1986 method 3).
-
-        Extrapolates element-wise from three consecutive iterates.
-        """
-        u = x_n - 2.0 * x_n1 + x_n2
-        delta = x_n - x_n1
-        mask = np.abs(u) > 1e-15
-        x_star = x_n.copy()
-        x_star[mask] -= (delta[mask] ** 2) / u[mask]
-        return x_star
-
-    def _project_onto_fe(
-        self,
-        v: np.ndarray,
-        info: dict,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Project vector v onto the column space of one FE group and return residual.
-
-        For intercept-only, this subtracts group means.
-        For slope absorption, this performs within-group OLS regression
-        on [1, slopes] (or [slopes] if no intercept) and subtracts fitted values.
-
-        Returns
-        -------
-        residual : np.ndarray
-            v minus the projection.
-        coeffs : np.ndarray
-            Per-group coefficients (intercept first, then slopes).
-        """
-        levels = info["levels_int"]
-        G = info["num_levels"]
-        counts = info["counts"]
-        slope_arrays = info.get("slope_arrays", [])
-        has_intercept = info.get("has_intercept", True)
-        p = len(slope_arrays)
-
-        if p == 0:
-            # Intercept-only: simple group means
-            means = np.bincount(levels, weights=v, minlength=G)
-            means /= counts
-            residual = v - means[levels]
-            # Return coeffs as 2D (G x 1) for consistency with slope case
-            return residual, means.reshape(-1, 1)
-
-        # Build sufficient statistics for within-group regression
-        # Variables: [1, s1, s2, ...] or [s1, s2, ...]
-        # For each group g, solve (Z_g' Z_g) beta_g = Z_g' v_g
-        n_vars = p + (1 if has_intercept else 0)
-
-        # Compute all pairwise sums using bincount
-        # zz[g, i, j] = sum(z_i * z_j | g)
-        # zv[g, i] = sum(z_i * v | g)
-
-        # Flatten symmetric matrix index
-        def _idx(i, j):
-            if i > j:
-                i, j = j, i
-            return i * n_vars + j - i * (i + 1) // 2
-
-        num_pairs = n_vars * (n_vars + 1) // 2
-        zz_sums = np.zeros((G, num_pairs))
-        zv_sums = np.zeros((G, n_vars))
-
-        var_idx = 0
-        if has_intercept:
-            # z_0 = 1
-            # zz[0,0] = counts
-            zz_sums[:, _idx(0, 0)] = counts.astype(np.float64)
-            # zv[0] = sum(v | g)
-            zv_sums[:, 0] = np.bincount(levels, weights=v, minlength=G)
-            var_idx = 1
-
-        for s_idx, s in enumerate(slope_arrays):
-            zi = var_idx + s_idx
-            # diagonal: sum(s^2 | g)
-            zz_sums[:, _idx(zi, zi)] = np.bincount(
-                levels, weights=s ** 2, minlength=G
-            )
-            # cross with v: sum(s * v | g)
-            zv_sums[:, zi] = np.bincount(levels, weights=s * v, minlength=G)
-            if has_intercept:
-                # cross with intercept: sum(s * 1 | g) = sum(s | g)
-                zz_sums[:, _idx(0, zi)] = np.bincount(
-                    levels, weights=s, minlength=G
-                )
-            # cross with other slopes
-            for s_idx2 in range(s_idx + 1, p):
-                zj = var_idx + s_idx2
-                zz_sums[:, _idx(zi, zj)] = np.bincount(
-                    levels, weights=s * slope_arrays[s_idx2], minlength=G
-                )
-
-        # Solve for each group
-        coeffs = np.zeros((G, n_vars))
-        for g in range(G):
-            if counts[g] == 0:
-                continue
-            # Build ZZ matrix
-            ZZ = np.zeros((n_vars, n_vars))
-            for i in range(n_vars):
-                for j in range(i, n_vars):
-                    ZZ[i, j] = zz_sums[g, _idx(i, j)]
-                    if i != j:
-                        ZZ[j, i] = ZZ[i, j]
-            Zv = zv_sums[g, :]
-            try:
-                beta_g = np.linalg.solve(ZZ, Zv)
-            except np.linalg.LinAlgError:
-                # Singular: e.g., slope constant within group
-                beta_g = np.linalg.lstsq(ZZ, Zv, rcond=None)[0]
-            coeffs[g, :] = beta_g
-
-        # Compute fitted values and residual
-        fitted = np.zeros_like(v)
-        if has_intercept:
-            fitted += coeffs[levels, 0]
-        for s_idx, s in enumerate(slope_arrays):
-            ci = (1 if has_intercept else 0) + s_idx
-            fitted += coeffs[levels, ci] * s
-
-        residual = v - fitted
-        return residual, coeffs
-
-    def _map_partial_out(
-        self,
-        y: np.ndarray,
-        X: np.ndarray,
-        fe_info: list[dict],
-        max_iter: int = 10000,
-        tol: float = 1e-12,
-        accel_freq: int = 1_000_000,
-    ) -> tuple[np.ndarray, np.ndarray, list[list[np.ndarray]]]:
-        """Partial out fixed effects using MAP (Kaczmarz sequential projection).
-
-        Memory cost is O(N * k + sum(G_g)) instead of O(N * sum(G_g)).
-
-        Returns
-        -------
-        y_star, X_star : partialled-out data
-        fe_cum : list of length (k+1), each element is a list of length num_fe
-                 containing the cumulative group coefficients removed for that column
-                 and FE group. Used for LSDV-compatible constant recovery.
-        """
-        import warnings
-
-        n = len(y)
-        k = X.shape[1]
-        num_fe = len(fe_info)
-
-        if num_fe == 0:
-            return y.copy(), X.copy(), []
-
-        # Aitken acceleration is not safe for multi-way FE (converges to wrong
-        # fixed point for 2+ FE groups).  Guard against accidental enablement.
-        if num_fe > 1 and accel_freq <= max_iter:
-            raise NotImplementedError(
-                "Aitken acceleration is not safe for multi-way FE; "
-                "see docs/research/wave12-map-lsmr.md.  "
-                "Use accel_freq > max_iter to disable it explicitly."
-            )
-
-        # Sort FE groups by size (largest first) for better convergence
-        fe_order = sorted(
-            range(num_fe), key=lambda i: fe_info[i]["num_levels"], reverse=True
-        )
-
-        # Stack y and X columns for vectorised processing
-        variables = np.column_stack([y, X]) if k > 0 else y.reshape(-1, 1)
-        m = variables.shape[1]
-
-        # Determine max coeffs per FE group for storage
-        max_coeffs = [
-            info.get("has_intercept", True) + len(info.get("slope_arrays", []))
-            for info in fe_info
-        ]
-
-        # fe_cum[j][g] = cumulative coefficients for column j, FE group g
-        # Each is a (G_g x n_coeffs) array
-        fe_cum: list[list[np.ndarray]] = [
-            [np.zeros((info["num_levels"], max_coeffs[g]), dtype=np.float64)
-             for g, info in enumerate(fe_info)]
-            for _ in range(m)
-        ]
-
-        for j in range(m):
-            v = variables[:, j].copy()
-
-            # 1-way FE: exact in a single pass
-            if num_fe == 1:
-                residual, coeffs = self._project_onto_fe(v, fe_info[0])
-                v = residual
-                variables[:, j] = v
-                fe_cum[j][0] += coeffs
-                continue
-
-            # Multi-way FE: Kaczmarz iteration
-            v_prev2: Optional[np.ndarray] = None
-            v_prev1: Optional[np.ndarray] = None
-
-            for iteration in range(max_iter):
-                v_old = v.copy()
-
-                # Sequential projection onto each FE group's orthogonal complement
-                for g in fe_order:
-                    residual, coeffs = self._project_onto_fe(v, fe_info[g])
-                    v = residual
-                    fe_cum[j][g] += coeffs
-
-                # Convergence check
-                max_diff = np.max(np.abs(v - v_old))
-                if max_diff < tol:
-                    break
-
-                # Aitken acceleration (Macleod 1986 method 3)
-                if (
-                    iteration >= 2
-                    and v_prev1 is not None
-                    and v_prev2 is not None
-                    and (iteration + 1) % accel_freq == 0
-                ):
-                    v = self._aitken_accelerate(v, v_prev1, v_prev2)
-                    # Reset history after acceleration
-                    v_prev2 = None
-                    v_prev1 = None
-                else:
-                    # Shift history
-                    v_prev2 = v_prev1
-                    v_prev1 = v_old
-            else:
-                # max_iter reached without convergence – warn but continue
-                warnings.warn(
-                    f"MAP partial-out did not converge within {max_iter} iterations "
-                    f"(max_diff={max_diff:.2e} > tol={tol:.2e}). "
-                    "Results may be numerically unstable.",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
-
-            variables[:, j] = v
-
-        y_star = variables[:, 0]
-        X_star = variables[:, 1:] if k > 0 else np.zeros((n, 0))
-        return y_star, X_star, fe_cum
-
     def _compute_dkraay_vce(
-        self,
-        X: np.ndarray,
+        influence: np.ndarray,
         residuals: np.ndarray,
         timevar: np.ndarray,
-        bw: Optional[int] = None,
-        df_a: float = 0.0,
-    ) -> tuple[np.ndarray, float]:
-        """Compute Driscoll-Kraay HAC VCE.
-
-        Parameters
-        ----------
-        X : np.ndarray
-            Design matrix after partial-out (N x K).
-        residuals : np.ndarray
-            Residuals (N,).
-        timevar : np.ndarray
-            Time variable array (N,).
-        bw : int, optional
-            Bandwidth (None = default).
-        df_a : float
-            Absorbed degrees of freedom.
-
-        Returns
-        -------
-        cov : np.ndarray
-            K x K covariance matrix.
-        df_r : float
-            Reference degrees of freedom (T - 1).
-        """
-        N, K = X.shape
-        unique_times = np.unique(timevar)
-        T = len(unique_times)
-
+        bw: int | None,
+        k_full: float,
+    ) -> tuple[np.ndarray, float, int]:
+        """Aggregate coefficient scores by time and apply a Bartlett kernel."""
+        n = len(residuals)
+        labels, codes = np.unique(timevar, return_inverse=True)
+        periods = len(labels)
+        if periods < 2:
+            raise ValueError("dkraay inference requires at least 2 distinct time periods")
         if bw is None:
-            bw = int(np.floor(4.0 * (T / 100.0) ** (2.0 / 9.0))) + 1
-        lags = bw - 1
-        lags = max(0, min(lags, T - 1))
-
-        # Compute h_t for each time period: h_t = X_t' e_t
-        h_list = []
-        for t in unique_times:
-            mask = timevar == t
-            h_t = X[mask].T @ residuals[mask]
-            h_list.append(h_t)
-        h_matrix = np.array(h_list)  # T x K
-
-        # S_0
-        M = h_matrix.T @ h_matrix
-
-        # S_j with Bartlett kernel
-        for j in range(1, lags + 1):
-            weight = 1.0 - j / (lags + 1)
-            Omega_j = h_matrix[j:].T @ h_matrix[:-j]
-            M += weight * (Omega_j + Omega_j.T)
-
-        # Sandwich: V = D M D
-        XtX = X.T @ X
-        XtX_inv = np.linalg.inv(XtX)
-        V = XtX_inv @ M @ XtX_inv
-
-        # DOF adjustment: ivreg2 style
-        k_full = K + df_a
-        if N > k_full and T > 1:
-            dof_adj = (N - 1) / (N - k_full) * T / (T - 1)
-            V *= dof_adj
-
-        # PSD fix
-        from stataflow.estimators._vce_utils import fix_psd
-
-        V = fix_psd(V)
-
-        df_r = float(T - 1)
-        return V, df_r
+            bw = int(np.floor(4 * (periods / 100) ** (2 / 9))) + 1
+        width = min(bw, periods)
+        scores = np.column_stack([np.bincount(codes, residuals * col, minlength=periods) for col in influence.T])
+        cov: np.ndarray = scores.T @ scores
+        for lag in range(1, width):
+            cross = scores[lag:].T @ scores[:-lag]
+            cov += (1 - lag / width) * (cross + cross.T)
+        cov *= (n - 1) / (n - k_full) * periods / (periods - 1)
+        return cov, min(float(periods - 1), n - k_full), periods
 
     # _compute_cluster_meat, _fix_psd, _fix_psd_reghdfe, _compute_multiway_cluster_vce
     # are imported from _vce_utils (ADR-0004).
@@ -527,13 +194,7 @@ class AbsorbingOLS:
             const_adj = 1 if self.add_constant else 0
             return k_x + const_adj + int(round(self._df_a))
 
-        nested_adj = 0
-        fe_info = getattr(self, '_dummy_info', []) or getattr(self, '_fe_info', [])
-        for info in fe_info:
-            if self._fe_is_nested_in_cluster(info):
-                nested_adj = 1
-                break
-        return k_x + int(round(self._df_a)) + nested_adj
+        return k_x + int(round(self._df_a)) + int(self._nested_levels > 0)
 
     def _fe_is_nested_in_cluster(self, info: dict) -> bool:
         """Return whether each FE level belongs to one cluster level."""
@@ -542,11 +203,14 @@ class AbsorbingOLS:
         fe_var = info["var"]
         if fe_var in self._cluster_vars:
             return True
-        for cluster_var in self._cluster_vars:
-            nesting = self._df.groupby(fe_var, sort=False)[cluster_var].nunique(
-                dropna=False
-            )
-            if bool((nesting <= 1).all()):
+        codes = info["levels_int"]
+        for values in self._cluster_arrs:
+            cluster_codes, _ = pd.factorize(values, sort=False)
+            # Each FE level must map to exactly one cluster. The last label
+            # seen for a level suffices for an exact, linear-time check.
+            last = np.empty(info["num_levels"], dtype=np.intp)
+            last[codes] = cluster_codes
+            if np.array_equal(last[codes], cluster_codes):
                 return True
         return False
 
@@ -561,563 +225,290 @@ class AbsorbingOLS:
         scales = x_sd / y_sd
         if "_cons" in self._coef_names:
             scales = np.concatenate([scales, [1.0 / y_sd]])
-        return scales
-
-    def _compute_multiway_cluster_vce(
-        self,
-        X_full: np.ndarray,
-        residuals: np.ndarray,
-        XtX_inv: np.ndarray,
-        k_full: int,
-        n: int,
-    ) -> tuple[np.ndarray, int]:
-        """Compute 2-way cluster-robust VCE via inclusion-exclusion.
-
-        Thin wrapper that computes k_eff with the Stata-aligned nested
-        adjustment.
-        """
-        from stataflow.estimators._vce_utils import compute_multiway_cluster_vce
-
-        k_x = X_full.shape[1] - (1 if self.add_constant else 0) - sum(
-            info['num_levels'] - 1 for info in self._dummy_info
-        )
-        k_eff = self._cluster_k_eff(k_x)
-        return compute_multiway_cluster_vce(
-            X_full, residuals, XtX_inv, self._cluster_arrs, k_eff, n,
-        )
+        return np.asarray(scales)
 
     def _prepare_data(
-        self, cluster_vars: Optional[list[str]] = None, build_dummies: bool = True,
-        *, sample_filter: Optional[np.ndarray] = None,
-    ) -> tuple[np.ndarray, np.ndarray, list[bool], int, Optional[list[dict]]]:
-        """
-        Prepare design matrix and dependent variable.
-
-        Uses LSDV ordering: [constant, dummies_1, dummies_2, ..., x variables]
-        so that x variables are dropped if collinear with absorbed dummies.
-
-        When build_dummies=False, skips dummy construction and returns FE factor
-        info for MAP iterative absorption instead.
-        A sample_filter selects positions in the original input before singleton
-        removal. The returned sample mask always addresses the full input.
-        """
-        all_vars = [self.y] + self.absorb_vars + self.x
-        # Include slope variables so they are not dropped for missingness
-        slope_vars = []
-        for spec in self.absorb_specs:
-            for s in spec.slopes:
-                if s not in all_vars:
-                    all_vars.append(s)
-                    slope_vars.append(s)
-        cluster_var_list = cluster_vars or []
-        for cv in cluster_var_list:
-            if cv not in all_vars:
-                all_vars.append(cv)
-
-        df = self.data[all_vars].copy()
-        self._n_input_rows = len(df)
-
-        # Handle weights: add weight column to missing check if provided
-        weight_arr = None
-        if self._weights_input is not None:
-            weight_arr = np.asarray(self._weights_input, dtype=np.float64)
-            if len(weight_arr) != self._n_input_rows:
-                raise ValueError(
-                    f"weights length ({len(weight_arr)}) must match data length ({self._n_input_rows})"
-                )
-            df["_stataflow_weights"] = weight_arr
-
-        # Add a unique row identifier to track observations through drops
-        df["_stataflow_row_id"] = np.arange(len(df))
-
-        # Drop missing values
-        if self.missing == "drop":
-            mask = df.notna().all(axis=1)
-            if sample_filter is not None:
-                mask &= sample_filter
-            df = df[mask]
-        else:
+        self,
+        cluster_vars: list[str] | None = None,
+        *,
+        sample_filter: np.ndarray | None = None,
+        timevar: str | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, list[bool], int, list[dict]]:
+        """Screen once, retain original positions and factorize all absorbed groups."""
+        if self.missing != "drop":
             raise ValueError(f"missing='{self.missing}' not supported")
+        cluster_var_list = cluster_vars or []
+        slope_vars = [name for spec in self.absorb_specs for name in spec.slopes]
+        all_vars = [self.y, *self.absorb_vars, *self.x, *slope_vars, *cluster_var_list]
+        if timevar is not None:
+            all_vars.append(timevar)
 
-        # Iterative singleton drop
+        df = estimation_frame(self.data, all_vars)
+        self._n_input_rows = len(df)
+        mask = df.notna().all(axis=1).to_numpy(dtype=bool, copy=True)
+        if sample_filter is not None:
+            mask &= sample_filter
+        weights = None
+        if self._weights_input is not None:
+            weights = numeric_weights(self._weights_input, len(df))
+            if np.any(weights[mask] < 0):
+                raise ValueError("weights must be nonnegative")
+            mask &= weights > 0
+        if not mask.all():
+            df = df.iloc[mask]
+        self._num_singletons = 0
         if self.drop_singletons:
-            df, num_singletons = self._drop_singletons(df)
-            self._num_singletons = num_singletons
-        else:
-            self._num_singletons = 0
-
+            rows = retained_positions(df, self.absorb_vars)
+            self._num_singletons = len(df) - len(rows)
+            if self._num_singletons:
+                # Keep the positional mask separate from the user's columns.
+                positions = np.flatnonzero(mask)[rows]
+                mask.fill(False)
+                mask[positions] = True
+                df = df.iloc[rows]
         if df.empty:
             raise ValueError("No observations remain after sample screening and singleton removal.")
+        self._weights = normalize_aweights(weights[mask]) if weights is not None else None
+        sample_mask = mask.tolist()
+        self._df = df
+        y = df[self.y].to_numpy(dtype=float)
+        self._cluster_vars = list(cluster_var_list)
+        self._cluster_arrs = [df[cv].to_numpy() for cv in cluster_var_list]
 
-        # Extract weights after missing/singleton drop
-        if weight_arr is not None:
-            weight_arr = df["_stataflow_weights"].values.astype(np.float64)
-            if np.any(weight_arr <= 0):
-                raise ValueError("aweight requires all weights > 0")
-            # Normalize weights so that sum(w) = N (Stata aweight convention)
-            n_after_drop = len(df)
-            weight_arr = weight_arr * n_after_drop / np.sum(weight_arr)
-            self._weights = weight_arr
-
-        # Save filtered dataframe for postestimation
-        self._df = df.copy()
-
-        # Build sample mask using unique row ids (immune to duplicate index labels)
-        kept_ids = set(df["_stataflow_row_id"].values)
-        sample_mask = [i in kept_ids for i in range(self._n_input_rows)]
-
-        # Drop helper columns from internal dataframe
-        df = df.drop(columns=["_stataflow_row_id"])
-        if "_stataflow_weights" in df.columns:
-            df = df.drop(columns=["_stataflow_weights"])
-        self._df = df.copy()
-
-        y = df[self.y].values.astype(np.float64)
-        n = len(y)
-
-        # Extract cluster variables if provided
-        self._cluster_arrs = []
-        self._cluster_vars = []
-        for cv in cluster_var_list:
-            self._cluster_arrs.append(df[cv].values)
-            self._cluster_vars.append(cv)
-        # Backward compat
-        self._cluster_arr = self._cluster_arrs[0] if self._cluster_arrs else None
-
-        # Build x variables
-        X_cols = []
-        x_names = []
-        for var in self.x:
-            X_cols.append(df[var].values.astype(np.float64))
-            x_names.append(var)
-        X = np.column_stack(X_cols) if X_cols else np.zeros((n, 0))
-
-        # Build FE factor info (needed for both LSDV collinearity detection and MAP)
-        self._absorb_var_levels = []
-        fe_info = []
-        dummy_info = []
-
-        for fe_idx, spec in enumerate(self.absorb_specs):
-            var = spec.var
-            absorb_vals = df[var].values
-            unique_levels = np.unique(absorb_vals)
-            self._absorb_var_levels.append(unique_levels.tolist())
-            G = len(unique_levels)
-
-            # Build integer-coded levels (0-based) for fast MAP group-by
-            level_map = {lvl: i for i, lvl in enumerate(unique_levels)}
-            levels_int = np.array([level_map[v] for v in absorb_vals], dtype=np.int64)
-            counts = np.bincount(levels_int, minlength=G)
-
-            # Slope variable arrays (only needed for MAP / partial-out)
-            slope_arrays = []
-            for svar in spec.slopes:
-                slope_arrays.append(df[svar].values.astype(np.float64))
-
-            fe_info.append({
-                'var': var,
-                'levels': unique_levels.tolist(),
-                'num_levels': G,
-                'levels_int': levels_int,
-                'counts': counts,
-                'slopes': spec.slopes,
-                'slope_arrays': slope_arrays,
-                'has_intercept': spec.has_intercept,
-            })
-
-            if not build_dummies:
-                continue
-
-            if not self.add_constant and fe_idx == 0:
-                # First FE gets all levels when no constant (no reference level)
-                D = np.zeros((n, max(G, 0)))
-                dummy_names = [f"__absorb_{var}_{lvl}" for lvl in unique_levels]
-                column_types = [("intercept",) for _ in unique_levels]
-                for i, level in enumerate(unique_levels):
-                    D[:, i] = (absorb_vals == level).astype(np.float64)
-            else:
-                D = np.zeros((n, max(G - 1, 0)))
-                dummy_names = [f"__absorb_{var}_{lvl}" for lvl in unique_levels[1:]]
-                column_types = [("intercept",) for _ in unique_levels[1:]]
-                for i, level in enumerate(unique_levels[1:], start=1):
-                    D[:, i - 1] = (absorb_vals == level).astype(np.float64)
-
-            # Add slope interaction dummies for LSDV
-            for svar in spec.slopes:
-                svals = df[svar].values.astype(np.float64)
-                if not self.add_constant and fe_idx == 0:
-                    for i, level in enumerate(unique_levels):
-                        inter_name = f"__absorb_{var}_{level}#c.{svar}"
-                        D = np.column_stack([D, D[:, i] * svals])
-                        dummy_names.append(inter_name)
-                        column_types.append(("slope", svar))
-                else:
-                    # Reference level slope interaction (needed for full slope absorption)
-                    ref_inter = (absorb_vals == unique_levels[0]).astype(np.float64) * svals
-                    inter_name = f"__absorb_{var}_{unique_levels[0]}#c.{svar}"
-                    D = np.column_stack([D, ref_inter])
-                    dummy_names.append(inter_name)
-                    column_types.append(("slope", svar))
-
-                    for i, level in enumerate(unique_levels[1:], start=1):
-                        inter_name = f"__absorb_{var}_{level}#c.{svar}"
-                        D = np.column_stack([D, D[:, i - 1] * svals])
-                        dummy_names.append(inter_name)
-                        column_types.append(("slope", svar))
-
-            if D.shape[1] > 0:
-                dummy_info.append({
-                    'var': var,
-                    'levels': unique_levels.tolist(),
-                    'num_levels': G,
-                    'counts': counts,
-                    'D': D,
-                    'dummy_names': dummy_names,
-                    'column_types': column_types,
-                    'slopes': spec.slopes,
-                    'has_intercept': spec.has_intercept,
-                })
-
-        if not build_dummies:
-            # For MAP: detect collinearity among x variables only
-            X, dropped, kept_indices = self._detect_collinearity(X, x_names)
-            self._collinear_dropped = dropped
-            self._coef_names = [x_names[i] for i in kept_indices] + (["_cons"] if self.add_constant else [])
-            self._df = df  # keep full df for postestimation
-            self._design_matrix = X
-            self._dep_var = y
-            self._sample_mask = sample_mask
-            self._fe_info = fe_info
-            self._compute_df_a(fe_info)
-            return X, y, sample_mask, self._n_input_rows, fe_info
-
-        # Build LSDV design matrix
-        matrix_pieces = []
-        names = []
-
-        if self.add_constant:
-            matrix_pieces.append(np.ones((n, 1)))
-            names.append("_cons")
-
-        x_start = 1 if self.add_constant else 0
-        for info in dummy_info:
-            start = sum(p.shape[1] for p in matrix_pieces)
-            matrix_pieces.append(info['D'])
-            names.extend(info['dummy_names'])
-            info['start'] = start
-            info['end'] = start + info['D'].shape[1]
-
-        if X.shape[1] > 0:
-            x_start = sum(p.shape[1] for p in matrix_pieces)
-            matrix_pieces.append(X)
-            names.extend(x_names)
-        else:
-            x_start = sum(p.shape[1] for p in matrix_pieces)
-
-        if matrix_pieces:
-            X_full = np.column_stack(matrix_pieces)
-        else:
-            X_full = np.zeros((n, 0))
-
-        # Detect collinearity
-        X_full, dropped, kept_indices = self._detect_collinearity(X_full, names)
-        self._collinear_dropped = [d for d in dropped if not d.startswith("__absorb_")]
-
-        # Build mapping from original index to reduced index
-        orig_to_reduced = {orig: new for new, orig in enumerate(kept_indices)}
-        self._orig_to_reduced = orig_to_reduced
-
-        # Track constant
-        constant_idx = 0 if self.add_constant else None
-        self._constant_idx_reduced = orig_to_reduced.get(constant_idx, None) if constant_idx is not None else None
-
-        # Track x indices in reduced matrix and build coefficient names
-        self._x_indices_in_full = []
-        kept_x_names = []
-        for orig_idx, var in enumerate(self.x):
-            full_idx = x_start + orig_idx
-            if full_idx in kept_indices:
-                self._x_indices_in_full.append(orig_to_reduced[full_idx])
-                kept_x_names.append(var)
-
-        constant_kept = self._constant_idx_reduced is not None
-        self._coef_names = kept_x_names + (["_cons"] if constant_kept else [])
-
-        # Track FE dummy indices and compute df_a
-        self._fe_dummy_indices = []
-        self._fe_dummy_indices_reduced = []
-        fe_levels_for_df_a = []
-
-        for info in dummy_info:
-            kept_orig = [i for i in range(info['start'], info['end']) if i in kept_indices]
-            kept_reduced = [orig_to_reduced[i] for i in kept_orig]
-            self._fe_dummy_indices.append(kept_orig)
-            self._fe_dummy_indices_reduced.append(kept_reduced)
-            fe_levels_for_df_a.append(info['num_levels'])
-
-        self._compute_df_a(dummy_info)
-
-        # Store dummy_info for T matrix construction
-        self._dummy_info = dummy_info
-
-        self._design_matrix = X_full
+        # Keep compact codes for all solvers and for PPML's within step.
+        X = df[self.x].to_numpy(dtype=float)
+        if not np.isfinite(y).all() or not np.isfinite(X).all():
+            raise ValueError("Outcome and regressors must be finite after sample screening")
+        self._fe_info = []
+        for spec in self.absorb_specs:
+            codes, levels = pd.factorize(df[spec.var], sort=True)
+            slopes = [df[name].to_numpy(dtype=float) for name in spec.slopes]
+            if any(not np.isfinite(column).all() for column in slopes):
+                raise ValueError("Absorbed slopes must contain only finite values")
+            self._fe_info.append(
+                {
+                    "var": spec.var,
+                    "levels": levels,
+                    "levels_int": codes,
+                    "num_levels": len(levels),
+                    "counts": np.bincount(codes),
+                    "slopes": spec.slopes,
+                    "slope_arrays": slopes,
+                    "has_intercept": spec.has_intercept,
+                }
+            )
+        # Screen collinearity in the projected design. Shared locations can
+        # otherwise make independently varying regressors appear identical.
+        self._collinear_dropped = []
+        self._coef_names = list(self.x) + (["_cons"] if self.add_constant else [])
         self._dep_var = y
-        self._sample_mask = sample_mask
+        self._compute_df_a()
+        return X, y, sample_mask, self._n_input_rows, self._fe_info
 
-        return X_full, y, sample_mask, self._n_input_rows, None
-
-    def _compute_df_a(self, fe_info_or_dummy_info: list[dict]) -> None:
-        """Compute absorbed degrees of freedom."""
-        effective_levels = []
-        for i, _var in enumerate(self.absorb_vars):
-            if i < len(fe_info_or_dummy_info):
-                info = fe_info_or_dummy_info[i]
-                n_levels = info['num_levels']
-                n_slopes = len(info.get('slopes', []))
-                has_intercept = info.get('has_intercept', True)
-                # reghdfe zeros nested FE intercept contribution; areg does not
-                # (Stata areg keeps e(df_a)=G-1 even when absorb is nested in cluster).
-                if self._reghdfe_mode:
-                    intercept_df = (
-                        1
-                        if has_intercept and not self._fe_is_nested_in_cluster(info)
-                        else 0
-                    )
+    def _compute_df_a(self) -> None:
+        """Count nonredundant intercepts, heterogeneous slopes and nested effects."""
+        active: list[np.ndarray] = []
+        self._nested_levels = 0
+        slope_rank = 0
+        for info in self._fe_info:
+            codes = info["levels_int"]
+            if info["has_intercept"]:
+                if self._reghdfe_mode and self._fe_is_nested_in_cluster(info):
+                    self._nested_levels += info["num_levels"]
                 else:
-                    intercept_df = 1 if has_intercept else 0
-                params_per_level = intercept_df + n_slopes
-                effective_levels.append(n_levels * params_per_level)
+                    active.append(codes)
+            # reghdfe DoF.mata counts constant slopes as redundant with an
+            # intercept. Without one, only zero slopes are redundant.
+            for values in info["slope_arrays"]:
+                scale = max(float(np.std(values, ddof=1)), 1e-3)
+                groups = pd.Series(values / scale).groupby(codes, sort=False)
+                low, high = groups.min().to_numpy(), groups.max().to_numpy()
+                variation = high - low if info["has_intercept"] else abs(high) + abs(low)
+                slope_rank += int(np.count_nonzero(variation > 1e-6))
+        df_a = slope_rank + absorbed_rank(active, nested=self._nested_levels > 0)
+        if not self._reghdfe_mode and self.add_constant:
+            df_a -= 1
+        self._df_a = float(max(df_a, 0))
 
-        self._df_a = float(sum(effective_levels))
-        if self._reghdfe_mode:
-            # reghdfe convention: subtract 1 for each additional FE beyond the first
-            n_fes = len(self.absorb_vars)
-            if n_fes > 1:
-                self._df_a -= (n_fes - 1)
-        else:
-            # areg convention: excludes constant from df_a, but only if constant exists
-            if self.add_constant:
-                self._df_a -= 1
-        self._df_a = max(0.0, self._df_a)
+    def _fit_map(
+        self,
+        X: np.ndarray,
+        y: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Remove categorical effects and recover the mean intercept's influence."""
+        w = self._weights
+        within = absorb_columns(np.column_stack([y, X]), [info["levels_int"] for info in self._fe_info], w)
+        y_partial, X_partial = within[:, 0], within[:, 1:]
+        names = [name for name in self._coef_names if name != "_cons"]
+        varying = np.any(X_partial != 0, axis=0)
+        self._collinear_dropped.extend(name for name, keep in zip(names, varying, strict=True) if not keep)
+        active = [name for name, keep in zip(names, varying, strict=True) if keep]
+        X_partial, dropped, retained = self._detect_collinearity(X_partial[:, varying], active)
+        self._collinear_dropped.extend(dropped)
+        self._coef_names = [active[i] for i in retained]
+        beta, residuals, influence = solve_design(X_partial, y_partial, w)
+        if self.add_constant:
+            xbar = np.average(X[:, varying][:, retained], axis=0, weights=w) if retained else np.empty(0)
+            intercept = np.average(y, weights=w) - xbar @ beta
+            beta = np.append(beta, intercept)
+            influence = np.column_stack([influence, 1.0 / len(y) - influence @ xbar])
+            self._coef_names.append("_cons")
+        self._effects = None
+        return beta, residuals, influence
 
-    def _fit_map(self, vce_core, cluster_vars, bw, timevar, alpha, savefe):
-        """MAP partial-out path: demean via Kaczmarz, then OLS on residuals."""
-        X_raw, y, sample_mask, n_input_rows, _ = self._prepare_data(
-            cluster_vars=cluster_vars, build_dummies=False
-        )
+    def _fit_lsdv(
+        self,
+        X: np.ndarray,
+        y: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Fit dummies and transform their estimates to the reported parameterization."""
         n = len(y)
-        k_x = X_raw.shape[1]
-        y_partial, X_partial, fe_cum = self._map_partial_out(y, X_raw, self._fe_info)
-        XtX = X_partial.T @ X_partial
-        Xty = X_partial.T @ y_partial
-        beta_x = np.linalg.solve(XtX, Xty)
-        residuals = y_partial - X_partial @ beta_x
-        rss = float(np.sum(residuals ** 2))
-        y_mean = np.mean(y)
-        tss = float(np.sum((y - y_mean) ** 2))
-        r2 = 1.0 - rss / tss if tss > 0 else 0.0
-        df_model = float(k_x)
-        df_a = self._df_a
-        k_full = k_x + df_a if self._reghdfe_mode else k_x + 1 + df_a
-
-        cluster_count = None
-        if vce_core == "cluster":
-            if len(self._cluster_arrs) == 1:
-                cluster_count = len(np.unique(self._cluster_arrs[0]))
-            else:
-                cluster_count = min(len(np.unique(ca)) for ca in self._cluster_arrs)
-            df_resid = float(cluster_count - 1)
-        elif vce_core == "robust":
-            df_resid = float(n - k_full)
-        elif vce_core == "dkraay":
-            df_resid = None
-        else:
-            df_resid = float(n - k_full)
-
-        # RMSE denominator: align with Stata's used_df_r.
-        if self._reghdfe_mode:
-            # reghdfe subtracts levels of FEs nested in cluster variables
-            # (Stata's e(df_a_nested) is excluded from df_a but still counts
-            # against residual df for rmse/r2_a).
-            fe_info = getattr(self, "_fe_info", [])
-            nested_levels = sum(
-                info["num_levels"] for info in fe_info
-                if self._fe_is_nested_in_cluster(info)
+        ncols = sum(info["num_levels"] * (int(info["has_intercept"]) + len(info["slopes"])) for info in self._fe_info)
+        if n * ncols * 8 > 2 * 1024**3:
+            python_warnings.warn(
+                "LSDV design exceeds 2 GiB. For categorical effects consider technique='map'.",
+                ResourceWarning,
+                stacklevel=2,
             )
-            rmse_df = float(n - df_model - df_a - nested_levels)
-        else:
-            # areg: constant is estimated separately; nested FEs are redundant.
-            cons_penalty = 1.0 if self.add_constant else 0.0
-            rmse_df = float(n - df_model - df_a - cons_penalty)
-        rmse = np.sqrt(rss / rmse_df) if rmse_df > 0 else 0.0
+        columns = [np.ones(n)] if self.add_constant else []
+        names = ["_cons"] if self.add_constant else []
+        intercept_spanned = self.add_constant
+        positions: dict[str, list[tuple[int, int]]] = {}
+        slope_origins: dict[str, list[tuple[int, int, float]]] = {}
+        for info in self._fe_info:
+            var, codes = info["var"], info["levels_int"]
+            positions[var] = []
+            slope_origins[var] = []
+            # With group intercepts the time origin is arbitrary. Removing
+            # it preserves the quadratic term for calendar years such as 2000.
+            anchors = group_anchors(codes, info["num_levels"]) if info["has_intercept"] and info["slopes"] else None
+            for index in range(info["num_levels"]):
+                level = (codes == index).astype(float)
+                if info["has_intercept"] and (index or not intercept_spanned):
+                    positions[var].append((index, len(names)))
+                    names.append(f"__absorb_{var}_{index}")
+                    columns.append(level)
+                for slope, values in zip(info["slopes"], info["slope_arrays"], strict=True):
+                    if anchors is not None:
+                        origin = float(values[anchors[index]])
+                        slope_origins[var].append((index, len(names), origin))
+                        values = values - origin
+                    names.append(f"__absorb_{var}_{index}#c.{slope}")
+                    columns.append(level * values)
+            intercept_spanned |= info["has_intercept"]
 
-        if self._reghdfe_mode:
-            r2_adj = 1.0 - (rss / rmse_df) / (tss / (n - 1)) if rmse_df > 0 and tss > 0 else None
-        else:
-            r2_adj = 1.0 - (1.0 - r2) * (n - 1) / rmse_df if rmse_df > 0 else 0.0
+        # Give absorbed directions priority over collinear user regressors.
+        start = len(names)
+        first = next((info for info in self._fe_info if info["has_intercept"]), None)
+        target, shifted = y, X
+        if first is not None:
+            partial = absorb_columns(np.column_stack([y, X]), [first["levels_int"]], self._weights)
+            target, shifted = partial[:, 0], partial[:, 1:]
+        shifted, redundant, candidates = self._detect_collinearity(shifted, self.x)
+        self._collinear_dropped.extend(redundant)
+        names.extend(self.x[i] for i in candidates)
+        raw = np.column_stack([*columns, shifted])
+        scale = np.linalg.norm(raw, axis=0)
+        _, dropped, kept = self._detect_collinearity(raw / np.where(scale > 0, scale, 1), names)
+        self._collinear_dropped.extend(name for name in dropped if not name.startswith("__absorb_"))
+        reduced = {old: new for new, old in enumerate(kept)}
+        self._coef_names = [names[i] for i in kept if i >= start]
+        x_indices = [reduced[i] for i in kept if i >= start]
+        design = raw[:, kept]
+        self._lsdv_rank = design.shape[1]
+        x_kept = [candidates[i - start] for i in kept if i >= start]
+        report = np.zeros((len(x_indices) + int(self.add_constant), len(kept)))
+        report[np.arange(len(x_indices)), x_indices] = 1
+        if self.add_constant:
+            report[-1, :] = np.average(design, axis=0, weights=self._weights)
+            if x_kept:
+                report[-1, x_indices] -= np.average(X[:, x_kept], axis=0, weights=self._weights)
+            self._coef_names.append("_cons")
+        beta, residuals, influence = solve_design(design, target, self._weights, report)
+        estimates = report @ beta
+        if self.add_constant:
+            estimates[-1] += np.average(y - target, weights=self._weights)
+        self._effects = {}
+        for info in self._fe_info:
+            var = info["var"]
+            effects = np.zeros(info["num_levels"])
+            for index, original in positions[var]:
+                if original in reduced:
+                    effects[index] = beta[reduced[original]]
+            for index, original, origin in slope_origins[var]:
+                if original in reduced:
+                    effects[index] -= origin * beta[reduced[original]]
+            if info is first:
+                locations = y - target
+                if x_kept:
+                    locations -= (X[:, x_kept] - design[:, x_indices]) @ beta[x_indices]
+                effects += np.bincount(info["levels_int"], locations) / info["counts"]
+            if self.add_constant:
+                effects -= np.average(effects[info["levels_int"]], weights=self._weights)
+            self._effects[var] = pd.Series(effects, index=info["levels"])
+        return estimates, residuals, influence
 
-        if vce_core == "ols":
-            sigma2 = rss / df_resid if df_resid > 0 else 0.0
-            cov_slopes = sigma2 * np.linalg.inv(XtX)
-        elif vce_core == "robust":
-            XtX_inv = np.linalg.inv(XtX)
-            meat = X_partial.T @ (X_partial * (residuals ** 2)[:, np.newaxis])
-            cov_slopes = XtX_inv @ meat @ XtX_inv
-            if n > k_full:
-                cov_slopes *= n / (n - k_full)
-        elif vce_core == "dkraay":
-            timevar_arr = self._df[timevar].values
-            cov_slopes, df_resid = self._compute_dkraay_vce(
-                X_partial, residuals, timevar_arr, bw=bw, df_a=df_a
+    def _coefficient_covariance(
+        self,
+        influence: np.ndarray,
+        residuals: np.ndarray,
+        y: np.ndarray,
+        rss: float,
+        vce: str,
+        k_x: int,
+        timevar: str | None,
+        bw: int | None,
+    ) -> tuple[np.ndarray, float, int | None]:
+        """Build the sandwich only for reported coefficients, in either solver."""
+        n = len(residuals)
+        k_full = k_x + self._df_a + int(self.add_constant and not self._reghdfe_mode)
+        df_r = float(n - k_full)
+        if df_r == 0 and vce in ("ols", "robust"):
+            return np.zeros((influence.shape[1], influence.shape[1])), 0.0, None
+        if df_r <= 0:
+            raise ValueError("No residual degrees of freedom after absorbing fixed effects")
+        w = self._weights
+        if vce == "ols":
+            left = influence.T if w is None else influence.T * w
+            return (rss / df_r) * (left @ influence), df_r, None
+
+        scores = residuals if w is None else w * residuals
+        if vce == "robust":
+            weighted = influence * scores[:, None]
+            return n / df_r * (weighted.T @ weighted), df_r, None
+        if vce == "dkraay":
+            return self._compute_dkraay_vce(influence, scores, self._df[timevar].to_numpy(), bw, k_full)
+
+        k_eff = self._cluster_k_eff(k_x)
+        if n <= k_eff:
+            raise ValueError("No residual degrees of freedom for cluster correction")
+        if len(self._cluster_arrs) == 1:
+            meat, count = compute_cluster_meat(influence, scores, self._cluster_arrs[0])
+            cov = (n - 1) / (n - k_eff) * count / (count - 1) * meat
+        else:
+            cov, count = compute_multiway_cluster_vce(
+                influence,
+                scores,
+                np.eye(influence.shape[1]),
+                self._cluster_arrs,
+                k_eff,
+                n,
             )
-        else:
-            XtX_inv = np.linalg.inv(XtX)
-            k_eff = self._cluster_k_eff(k_x)
-            if len(self._cluster_arrs) == 1:
-                from stataflow.estimators._vce_utils import compute_cluster_meat
-                meat, cluster_count = compute_cluster_meat(
-                    X_partial, residuals, self._cluster_arrs[0]
-                )
-                n_adj = (n - 1) / (n - k_eff) if n > k_eff else 1.0
-                g_adj = cluster_count / (cluster_count - 1) if cluster_count > 1 else 1.0
-                cov_slopes = n_adj * g_adj * XtX_inv @ meat @ XtX_inv
-            else:
-                from stataflow.estimators._vce_utils import compute_multiway_cluster_vce
-                cov_slopes, cluster_count = compute_multiway_cluster_vce(
-                    X_partial, residuals, XtX_inv, self._cluster_arrs, k_eff, n,
-                )
-
-        report_dim = k_x + (1 if self.add_constant else 0)
-
-        if self.add_constant:
-            # Stata's areg/reghdfe report the regression-through-means intercept:
-            # _cons = mean(y) - mean(x)' beta_x.
-            retained_x_names = [
-                name for name in self._coef_names if name != "_cons"
-            ]
-            xbar = np.array([
-                self._df[name].mean() for name in retained_x_names
-            ])
-            _cons = float(np.mean(y) - xbar @ beta_x)
-            beta_reported = np.concatenate([beta_x, [_cons]])
-
-            # Influence matrix for [beta_x, _cons] in the partialling-out framework.
-            # The i-th row gives the influence of observation i on each estimator.
-            XtX_inv = np.linalg.inv(XtX)
-            h = 1.0 / n - X_partial @ (XtX_inv @ xbar)
-            X_infl = np.column_stack([X_partial @ XtX_inv, h.reshape(-1, 1)])
-
-            if vce_core == "ols":
-                sigma2_cons = rss / df_resid if df_resid > 0 else 0.0
-                cov_reported = sigma2_cons * (X_infl.T @ X_infl)
-            elif vce_core == "robust":
-                meat = X_infl.T @ (X_infl * (residuals ** 2)[:, np.newaxis])
-                if n > k_full:
-                    meat *= n / (n - k_full)
-                cov_reported = meat
-            elif vce_core == "dkraay":
-                # DK VCE already computed for slopes; recover _cons row via delta method.
-                cov_reported = np.zeros((report_dim, report_dim))
-                cov_reported[:k_x, :k_x] = cov_slopes
-                cons_var = float(xbar @ cov_slopes @ xbar)
-                cov_reported[k_x, k_x] = max(cons_var, 0.0)
-            else:
-                k_eff = self._cluster_k_eff(k_x)
-                if len(self._cluster_arrs) == 1:
-                    clusters = self._cluster_arrs[0]
-                    unique_clusters = np.unique(clusters)
-                    meat = np.zeros((report_dim, report_dim))
-                    for g in unique_clusters:
-                        mask_g = clusters == g
-                        score_g = X_infl[mask_g].T @ residuals[mask_g]
-                        meat += np.outer(score_g, score_g)
-                    n_adj = (n - 1) / (n - k_eff) if n > k_eff else 1.0
-                    g_adj = (
-                        len(unique_clusters) / (len(unique_clusters) - 1)
-                        if len(unique_clusters) > 1 else 1.0
-                    )
-                    cov_reported = n_adj * g_adj * meat
-                else:
-                    from stataflow.estimators._vce_utils import compute_multiway_cluster_vce
-                    cov_reported, _ = compute_multiway_cluster_vce(
-                        X_infl, residuals, np.eye(report_dim),
-                        self._cluster_arrs, k_eff, n,
-                    )
-
-            if vce_core == "cluster" and len(self._cluster_arrs) > 1:
-                from stataflow.estimators._vce_utils import fix_psd_reghdfe
-                cov_reported = fix_psd_reghdfe(
-                    cov_reported,
-                    constant_index=k_x,
-                    coefficient_scales=self._reghdfe_coefficient_scales(y),
-                )
-        else:
-            beta_reported = beta_x
-            cov_reported = cov_slopes
-
-        if self.add_constant:
-            X_ols = np.column_stack([np.ones(n), X_partial])
-            beta_full = np.concatenate([[_cons], beta_x])
-        else:
-            X_ols = X_partial
-            beta_full = beta_x
-        self._design_matrix = X_ols
-        self._dep_var = y_partial
-        self._beta_full = beta_full
-        self._map_residuals = residuals
-        self._cov_full = cov_slopes
-        self._T = np.eye(report_dim)
-        self._x_indices_in_full = list(range(int(self.add_constant), int(self.add_constant) + k_x))
-        self._dummy_info = []
-        self._fe_dummy_indices_reduced = []
-        self._constant_idx_reduced = 0 if self.add_constant else None
-        self._orig_to_reduced = {i: i for i in range(report_dim)}
-
-        diag_cov = np.maximum(np.diag(cov_reported), 0)
-        se = np.sqrt(diag_cov)
-        t_stats = beta_reported / se
-        p_values = 2 * (1 - t_dist.cdf(np.abs(t_stats), df=df_resid))
-        t_crit = t_dist.ppf(1 - alpha / 2, df=df_resid)
-        ci_low = beta_reported - t_crit * se
-        ci_high = beta_reported + t_crit * se
-
-        rss_r = None
-        f_stat = None
-        f_pvalue = None
-        if self.add_constant and df_model > 0 and rmse_df > 0 and rss > 0:
-            if vce_core == "ols":
-                rss_r = float(np.sum(y_partial ** 2))
-                f_stat = ((rss_r - rss) / df_model) / (rss / rmse_df)
-                f_pvalue = 1 - f_dist.cdf(f_stat, dfn=df_model, dfd=rmse_df)
-            else:
-                slope_idx = list(range(k_x))
-                beta_s = beta_reported[slope_idx]
-                cov_s = cov_reported[np.ix_(slope_idx, slope_idx)]
-                try:
-                    cov_inv = np.linalg.inv(cov_s)
-                    wald_stat = float(beta_s @ cov_inv @ beta_s)
-                    f_stat = wald_stat / df_model
-                    f_pvalue = 1 - f_dist.cdf(f_stat, dfn=df_model, dfd=df_resid)
-                except np.linalg.LinAlgError:
-                    pass
-
-        return dict(
-            beta_reported=beta_reported, cov_reported=cov_reported, se=se,
-            t_stats=t_stats, p_values=p_values, ci_low=ci_low, ci_high=ci_high,
-            df_model=df_model, df_resid=df_resid, df_a=df_a, k_full=k_full,
-            rss=rss, tss=tss, r2=r2, r2_adj=r2_adj, rmse=rmse,
-            rss_r=rss_r, f_stat=f_stat, f_pvalue=f_pvalue,
-            n=n, n_input_rows=n_input_rows, sample_mask=sample_mask,
-            cluster_count=cluster_count, vce_core=vce_core,
-        )
+            cov = fix_psd_reghdfe(
+                cov,
+                constant_index=k_x if self.add_constant else None,
+                coefficient_scales=self._reghdfe_coefficient_scales(y),
+            )
+        reference_df = min(df_r, count - 1) if self._reghdfe_mode else count - 1
+        return cov, float(reference_df), count
 
     def fit(
         self,
         vce: str = "ols",
-        cluster: Optional[str | list[str]] = None,
+        cluster: str | list[str] | None = None,
         alpha: float = 0.05,
         savefe: bool = False,
-        timevar: Optional[str] = None,
+        timevar: str | None = None,
     ) -> ResultSchema:
         """
         Fit absorbing OLS model.
@@ -1140,18 +531,18 @@ class AbsorbingOLS:
         ResultSchema
             Fitted result object.
         """
+        if not 0 < alpha < 1:
+            raise ValueError("alpha must be between 0 and 1")
         is_dkraay = vce.startswith("dkraay")
+        if timevar is not None and not is_dkraay:
+            raise ValueError("timevar is only valid for vce='dkraay'")
         vce_core = "dkraay" if is_dkraay else vce
         bw = None
-        if is_dkraay:
-            parts = vce.split("_")
-            if len(parts) > 1:
-                try:
-                    bw = int(parts[1])
-                except ValueError:
-                    raise ValueError(
-                        f"dkraay bandwidth must be an integer, got '{parts[1]}'"
-                    )
+        if is_dkraay and vce != "dkraay":
+            match = re.fullmatch(r"dkraay(?:_|\s+)([0-9]+)", vce)
+            if not match or int(match[1]) < 1:
+                raise ValueError("dkraay bandwidth must be an integer >= 1, e.g. 'dkraay 2'")
+            bw = int(match[1])
 
         if vce_core not in ("ols", "robust", "cluster", "dkraay"):
             raise ValueError(f"vce='{vce}' not supported.")
@@ -1167,375 +558,85 @@ class AbsorbingOLS:
             raise ValueError("Only 1-way and 2-way clustering are supported.")
 
         cluster_vars = [cluster] if isinstance(cluster, str) else cluster
+        if is_dkraay and timevar is not None:
+            # reghdfe treats the time variable as the cluster dimension when
+            # deciding which absorbed effects are redundant for this VCE.
+            cluster_vars = [timevar]
 
-        # Decide MAP vs LSDV before building dummy matrices
-        _, _, _, _, fe_info = self._prepare_data(cluster_vars=cluster_vars, build_dummies=False)
-        use_map = self._use_map(fe_info)
-        # DK VCE is always computed on partialled-out data (MAP path)
-        if vce_core == "dkraay":
-            use_map = True
+        X, y, sample_mask, n_input_rows, fe_info = self._prepare_data(
+            cluster_vars=cluster_vars, timevar=timevar if is_dkraay else None
+        )
+        if any(pd.Series(ca).nunique() < 2 for ca in self._cluster_arrs):
+            if is_dkraay:
+                raise ValueError("dkraay inference requires at least 2 distinct time periods")
+            raise ValueError("cluster-robust VCE requires at least 2 clusters in each dimension")
+        use_map = is_dkraay or (self._use_map(fe_info) and not (self.technique == "auto" and savefe))
+        if use_map and any(spec.slopes for spec in self.absorb_specs):
+            raise NotImplementedError("MAP does not support slope absorption. Use technique='lsdv'.")
+        if use_map and savefe:
+            raise NotImplementedError("savefe not supported with technique='map'. Use technique='lsdv'.")
+        solve = self._fit_map if use_map else self._fit_lsdv
+        beta_reported, residuals, influence = solve(X, y)
+        if not len(beta_reported):
+            raise ValueError("No estimable coefficients remain after fixed-effect absorption")
+        n = len(y)
+        k_x = len(beta_reported) - int(self.add_constant)
+        df_a = self._df_a
+        if vce_core in ("cluster", "dkraay"):
+            # Nesting changes the small-sample correction but cannot restore
+            # residual variation. Count the actual slope columns for LSDV.
+            if not use_map:
+                saturated = n <= self._lsdv_rank
+            elif n <= k_x + df_a + self._nested_levels:
+                saturated = n <= k_x + absorbed_rank([info["levels_int"] for info in fe_info])
+            else:
+                saturated = False
+            if saturated:
+                raise ValueError("No residual degrees of freedom for clustered fixed-effect inference")
+        w = self._weights
+        has_intercept = any(group.has_intercept for group in self.absorb_specs)
+        centered = y - np.average(y, weights=w) if has_intercept else y
+        rss = float(residuals @ residuals if w is None else w @ (residuals**2))
+        tss = float(centered @ centered if w is None else w @ (centered**2))
+        cov_reported, df_resid, cluster_count = self._coefficient_covariance(
+            influence, residuals, y, rss, vce_core, k_x, timevar, bw
+        )
 
-        if use_map:
-            # MAP path does not yet support slope absorption (_cons recovery
-            # and variance formulas need adaptation). Stata comparison cases
-            # use small-N datasets that stay on the LSDV path.
-            has_slopes = any(
-                len(spec.slopes) > 0 for spec in self.absorb_specs
-            )
-            if has_slopes:
-                raise NotImplementedError(
-                    "MAP path does not currently support slope absorption "
-                    "(absorb(...##c.var) / absorb(...#c.var)). "
-                    "Use technique='lsdv' for slope absorption models."
-                )
-            if savefe:
-                raise NotImplementedError(
-                    "savefe not supported with technique='map'. "
-                    "Use technique='lsdv' for savefe."
-                )
-            if self._weights is not None:
-                raise NotImplementedError(
-                    "aweight not supported with technique='map'. "
-                    "Use technique='lsdv' for weighted models."
-                )
-
-            # -------- MAP path --------
-            mr = self._fit_map(vce_core, cluster_vars, bw, timevar, alpha, savefe)
-            beta_reported = mr["beta_reported"]
-            cov_reported = mr["cov_reported"]
-            se = mr["se"]
-            t_stats = mr["t_stats"]
-            p_values = mr["p_values"]
-            ci_low = mr["ci_low"]
-            ci_high = mr["ci_high"]
-            df_model = mr["df_model"]
-            df_resid = mr["df_resid"]
-            df_a = mr["df_a"]
-            k_full = mr["k_full"]
-            rss = mr["rss"]
-            tss = mr["tss"]
-            r2 = mr["r2"]
-            r2_adj = mr["r2_adj"]
-            rmse = mr["rmse"]
-            rss_r = mr["rss_r"]
-            f_stat = mr["f_stat"]
-            f_pvalue = mr["f_pvalue"]
-            n = mr["n"]
-            n_input_rows = mr["n_input_rows"]
-            sample_mask = mr["sample_mask"]
-            cluster_count = mr["cluster_count"]
-            vce_core = mr["vce_core"]
-
-            # Ensure local variables exist for postestimation assignment at end of fit()
-            beta_full = self._beta_full
-            cov_full = self._cov_full
-            T = self._T
-
+        f_stat, slope_rank, _ = panel_wald(
+            beta_reported[:k_x], cov_reported[:k_x, :k_x], native_test=not self._reghdfe_mode
+        )
+        f_pvalue = f_dist.sf(f_stat, k_x, df_resid) if f_stat is not None else None
+        df_model = float(k_x)
+        rank = k_x
+        mss: float | None = tss - rss
+        if self._reghdfe_mode:
+            rmse_df = n - k_x - df_a - self._nested_levels
         else:
-            # -------- LSDV path --------
-            # Memory safety check: estimate dummy matrix size before allocating
-            n_est = int(np.sum(fe_info[0]['counts'])) if fe_info else self._n_input_rows
-            total_fe_levels = sum(info['num_levels'] for info in fe_info)
-            # Each FE dummy matrix is n x (G-1) float64 bytes; also account for slopes
-            estimated_dummies = total_fe_levels - len(self.absorb_specs)
-            estimated_memory_gb = (n_est * estimated_dummies * 8) / (1024**3)
-            if estimated_memory_gb > 2.0:
-                import warnings
-                warnings.warn(
-                    f"LSDV dummy matrix estimated at {estimated_memory_gb:.1f} GB "
-                    f"({n_est:,} obs x {estimated_dummies:,} dummies). "
-                    f"Consider using technique='map' to reduce memory usage.",
-                    ResourceWarning,
-                    stacklevel=2,
-                )
-
-            X_full, y, sample_mask, n_input_rows, _ = self._prepare_data(cluster_vars=cluster_vars)
-            n = len(y)
-            k_full = X_full.shape[1]
-            w = self._weights
-
-            # LSDV estimation (weighted if aweight provided)
-            if w is not None:
-                XtX = (X_full * w[:, None]).T @ X_full
-                Xty = X_full.T @ (w * y)
-            else:
-                XtX = X_full.T @ X_full
-                Xty = X_full.T @ y
-            beta_full = np.linalg.solve(XtX, Xty)
-
-            # Residuals
-            y_hat = X_full @ beta_full
-            residuals = y - y_hat
-
-            # Sum of squares
-            if w is not None:
-                rss = float(np.sum(w * residuals ** 2))
-                y_mean = float(np.sum(w * y) / n)
-                tss = float(np.sum(w * (y - y_mean) ** 2))
-            else:
-                rss = float(np.sum(residuals ** 2))
-                y_mean = np.mean(y)
-                tss = float(np.sum((y - y_mean) ** 2))
-
-            # R-squared
-            r2 = 1.0 - rss / tss if tss > 0 else 0.0
-
-            # Degrees of freedom
-            k_x = len([name for name in self._coef_names if name != "_cons"])
-            df_model = float(k_x)
-            df_a = self._df_a
-
-            # df_resid depends on VCE type
-            cluster_count = None
+            rank = len(beta_reported)
+            rmse_df = n - k_x - df_a - int(self.add_constant)
             if vce_core == "cluster":
-                if len(self._cluster_arrs) == 1:
-                    unique_clusters = np.unique(self._cluster_arrs[0])
-                    cluster_count = len(unique_clusters)
-                else:
-                    cluster_count = min(len(np.unique(ca)) for ca in self._cluster_arrs)
-                df_resid = float(cluster_count - 1)
-            elif vce_core == "robust":
-                df_resid = float(n - k_full)
-            else:
-                df_resid = float(n - k_full)
-
-            # RMSE denominator: align with Stata's used_df_r.
-            if self._reghdfe_mode:
-                # reghdfe subtracts levels of FEs nested in cluster variables.
-                dummy_info = getattr(self, "_dummy_info", [])
-                nested_levels = sum(
-                    info["num_levels"] for info in dummy_info
-                    if self._fe_is_nested_in_cluster(info)
+                rank = (
+                    slope_rank
+                    if self._fe_is_nested_in_cluster(fe_info[0])
+                    else panel_wald(beta_reported, cov_reported)[1]
                 )
-                rmse_df = float(n - df_model - df_a - nested_levels)
-            else:
-                # areg: constant is estimated separately; nested FEs redundant.
-                cons_penalty = 1.0 if self.add_constant else 0.0
-                rmse_df = float(n - df_model - df_a - cons_penalty)
-            rmse = np.sqrt(rss / rmse_df) if rmse_df > 0 else 0.0
-
-            # Adjusted R-squared
-            if self._reghdfe_mode:
-                r2_adj = 1.0 - (rss / rmse_df) / (tss / (n - 1)) if rmse_df > 0 and tss > 0 else None
-            else:
-                r2_adj = 1.0 - (1.0 - r2) * (n - 1) / rmse_df if rmse_df > 0 else 0.0
-
-            # Variance-covariance matrix on full LSDV coefficients
-            if vce_core == "ols":
-                sigma2 = rss / df_resid if df_resid > 0 else 0.0
-                cov_full = sigma2 * np.linalg.inv(XtX)
-            elif vce_core == "robust":
-                # HC1 robust sandwich on full LSDV coefficients.
-                # For aweighted regression the score contribution is w_i * x_i * e_i,
-                # so the meat is X' W^2 diag(e^2) X (VCE-005).
-                XtX_inv = np.linalg.inv(XtX)
-                if w is not None:
-                    meat = (X_full * ((w ** 2) * (residuals ** 2))[:, np.newaxis]).T @ X_full
-                else:
-                    meat = X_full.T @ (X_full * (residuals ** 2)[:, np.newaxis])
-                cov_full = XtX_inv @ meat @ XtX_inv
-                if n > k_full:
-                    cov_full *= n / (n - k_full)
-            else:
-                # Cluster-robust VCE on full LSDV
-                XtX_inv = np.linalg.inv(XtX)
-                if len(self._cluster_arrs) == 1:
-                    # Single-way clustering
-                    if w is not None:
-                        # Weighted cluster meat
-                        k = X_full.shape[1]
-                        unique_clusters = np.unique(self._cluster_arrs[0])
-                        meat = np.zeros((k, k))
-                        for g_val in unique_clusters:
-                            mask = self._cluster_arrs[0] == g_val
-                            score_g = X_full[mask].T @ (w[mask] * residuals[mask])
-                            meat += np.outer(score_g, score_g)
-                        cluster_count = len(unique_clusters)
-                    else:
-                        from stataflow.estimators._vce_utils import compute_cluster_meat
-                        meat, cluster_count = compute_cluster_meat(
-                            X_full, residuals, self._cluster_arrs[0]
-                        )
-
-                    # Small-sample adjustment: Stata uses k_eff = k_x + df_a + nested_adj
-                    k_x_cluster = len(self._x_indices_in_full)
-                    k_eff = self._cluster_k_eff(k_x_cluster)
-                    n_adj = (n - 1) / (n - k_eff) if n > k_eff else 1.0
-                    g_adj = cluster_count / (cluster_count - 1) if cluster_count > 1 else 1.0
-                    cov_full = n_adj * g_adj * XtX_inv @ meat @ XtX_inv
-                else:
-                    # Multi-way clustering (2-way)
-                    cov_full, cluster_count = self._compute_multiway_cluster_vce(
-                        X_full, residuals, XtX_inv, k_full, n
-                    )
-
-            # Build transformation from full LSDV parameters to reported parameters
-            # Reported order: [x1, x2, ..., _cons]
-            # _cons = constant + sum over FE groups of mean(dummy coefficients for that FE)
-            report_dim = k_x + (1 if "_cons" in self._coef_names else 0)
-            T = np.zeros((report_dim, k_full))
-
-            # Map x coefficients
-            for i, full_idx in enumerate(self._x_indices_in_full):
-                T[i, full_idx] = 1.0
-
-            # Map _cons as linear combination.
-            # Stata's areg/reghdfe report _cons as the regression-through-means
-            # intercept: _cons = mean(y) - sum_j mean(x_j) * beta_j.  In the
-            # LSDV parametrisation this equals b0 + sum_g sum_l (n_{g,l}/n) *
-            # alpha_{g,l}, where alpha includes intercept and slope interactions.
-            # We therefore weight each FE dummy by its share of observations.
-            if "_cons" in self._coef_names:
-                cons_row = report_dim - 1
-                n = len(self._df)
-                if self._constant_idx_reduced is not None:
-                    T[cons_row, self._constant_idx_reduced] = 1.0
-                for fe_idx, info in enumerate(self._dummy_info):
-                    counts = info['counts']
-                    levels = info['levels']
-                    col_types = info.get('column_types', [])
-                    len(info.get('slopes', []))
-                    first_fe_no_const = (not self.add_constant) and (fe_idx == 0)
-                    n_intercept_cols = len(levels) if first_fe_no_const else len(levels) - 1
-
-                    for orig_idx, red_idx in zip(
-                        self._fe_dummy_indices[fe_idx],
-                        self._fe_dummy_indices_reduced[fe_idx]
-                    ):
-                        col_pos = orig_idx - info['start']
-                        if 0 <= col_pos < len(col_types):
-                            col_type = col_types[col_pos]
-                        else:
-                            col_type = ("intercept",)
-
-                        if col_type[0] == "intercept":
-                            if first_fe_no_const:
-                                level_idx = col_pos
-                            else:
-                                level_idx = col_pos + 1
-                            lvl = levels[level_idx]
-                            weight = counts[level_idx] / n
-                            T[cons_row, red_idx] += weight
-                        elif col_type[0] == "slope":
-                            slope_var = col_type[1]
-                            # Slope interaction columns follow intercept dummies
-                            # in blocks of (G or G-1) per slope variable.
-                            slope_block_pos = col_pos - n_intercept_cols
-                            n_cols_per_slope = len(levels) if first_fe_no_const else len(levels) - 1
-                            if n_cols_per_slope > 0:
-                                slope_col_in_block = slope_block_pos % n_cols_per_slope
-                                if first_fe_no_const:
-                                    level_idx = slope_col_in_block
-                                else:
-                                    level_idx = slope_col_in_block + 1
-                            else:
-                                level_idx = 0
-                            lvl = levels[level_idx]
-                            weight = counts[level_idx] / n
-                            if self._df is not None and slope_var in self._df.columns:
-                                group_mask = self._df[info['var']] == lvl
-                                slope_mean_g = (
-                                    self._df.loc[group_mask, slope_var].mean()
-                                    if group_mask.any() else 0.0
-                                )
-                            else:
-                                slope_mean_g = 0.0
-                            T[cons_row, red_idx] += weight * slope_mean_g
-
-            beta_reported = T @ beta_full
-            cov_reported = T @ cov_full @ T.T
-
-            # Reghdfe recovers the reported constant from the sample means after
-            # estimating the slopes.  This also gives a stable normalization for
-            # disconnected FE graphs, where dummy coefficients are not unique.
-            has_slopes = any(len(info.get('slopes', [])) > 0 for info in self._dummy_info)
-            if "_cons" in self._coef_names and self._df is not None:
-                retained_x_names = [name for name in self._coef_names if name != "_cons"]
-                k_slopes = len(retained_x_names)
-                x_means = np.array([self._df[name].mean() for name in retained_x_names])
-                beta_reported[k_slopes] = float(
-                    np.mean(y) - x_means @ beta_reported[:k_slopes]
-                )
-                # Slope absorption also changes the constant's delta-method VCE.
-                if has_slopes and vce_core == "ols":
-                    cov_slopes = cov_full[np.ix_(self._x_indices_in_full, self._x_indices_in_full)]
-                    sigma2 = rss / df_resid if df_resid > 0 else 0.0
-                    cons_var = float(x_means @ cov_slopes @ x_means + sigma2 / n)
-                    cov_reported[k_slopes, k_slopes] = max(cons_var, 0.0)
-                    # Approximate covariance using delta method
-                    cov_cons_x = -cov_slopes @ x_means
-                    cov_reported[k_slopes, :k_slopes] = cov_cons_x
-                    cov_reported[:k_slopes, k_slopes] = cov_cons_x
-
-            # For multi-way clustering, cov_reported can be non-PSD due to
-            # inclusion-exclusion. Apply reghdfe-style PSD fix (preserve slopes).
-            if vce_core == "cluster" and len(self._cluster_arrs) > 1:
-                from stataflow.estimators._vce_utils import fix_psd_reghdfe
-                constant_index = (
-                    self._coef_names.index("_cons") if "_cons" in self._coef_names else None
-                )
-                cov_reported = fix_psd_reghdfe(
-                    cov_reported,
-                    constant_index=constant_index,
-                    coefficient_scales=self._reghdfe_coefficient_scales(y),
-                )
-
-            # Standard errors
-            diag_cov = np.diag(cov_reported)
-            diag_cov = np.maximum(diag_cov, 0)
-            se = np.sqrt(diag_cov)
-
-            # t-statistics and p-values
-            t_stats = np.divide(
-                beta_reported,
-                se,
-                out=np.full_like(beta_reported, np.nan, dtype=float),
-                where=se > 0,
-            )
-            p_values = 2 * (1 - t_dist.cdf(np.abs(t_stats), df=df_resid))
-
-            # Confidence intervals
-            t_crit = t_dist.ppf(1 - alpha / 2, df=df_resid)
-            ci_low = beta_reported - t_crit * se
-            ci_high = beta_reported + t_crit * se
-
-            # F-statistic
-            rss_r = None
-            if self.add_constant and df_model > 0 and rmse_df > 0 and rss > 0:
-                if vce_core == "ols":
-                    # Incremental F for non-absorbed variables
-                    restricted_cols = []
-                    if self._constant_idx_reduced is not None:
-                        restricted_cols.append(self._constant_idx_reduced)
-                    for fe_idx in range(len(self._fe_dummy_indices_reduced)):
-                        restricted_cols.extend(self._fe_dummy_indices_reduced[fe_idx])
-                    if restricted_cols:
-                        X_r = X_full[:, restricted_cols]
-                        beta_r = np.linalg.solve(X_r.T @ X_r, X_r.T @ y)
-                        resid_r = y - X_r @ beta_r
-                        rss_r = float(np.sum(resid_r ** 2))
-                        mss_incremental = rss_r - rss
-                        f_stat = (mss_incremental / df_model) / (rss / rmse_df)
-                        f_pvalue = 1 - f_dist.cdf(f_stat, dfn=df_model, dfd=rmse_df)
-                    else:
-                        f_stat = None
-                        f_pvalue = None
-                else:
-                    # Wald F for cluster VCE
-                    slope_idx = list(range(k_x))
-                    beta_slopes = beta_reported[slope_idx]
-                    cov_slopes = cov_reported[np.ix_(slope_idx, slope_idx)]
-                    try:
-                        cov_inv = np.linalg.inv(cov_slopes)
-                        wald_stat = float(beta_slopes @ cov_inv @ beta_slopes)
-                        f_stat = wald_stat / df_model
-                        f_pvalue = 1 - f_dist.cdf(f_stat, dfn=df_model, dfd=df_resid)
-                    except np.linalg.LinAlgError:
-                        f_stat = None
-                        f_pvalue = None
-            else:
-                f_stat = None
-                f_pvalue = None
+                df_model = float(min(k_x, rank))
+                if self._cluster_vars != self.absorb_vars:
+                    mss = None
+        # In areg the RMSE denominator uses the reported model rank. Its
+        # adjusted R-squared still uses the rank of the fitted design.
+        rmse_denom = rmse_df + k_x - df_model
+        rmse = float(np.sqrt(rss / rmse_denom)) if rmse_denom > 0 else float(np.sqrt(rss))
+        r2 = 1 - rss / tss if tss > 0 else None
+        r2_adj = 1 - rss / rmse_df * (n - int(has_intercept)) / tss if rmse_df > 0 and tss > 0 else None
+        se = np.sqrt(np.maximum(np.diag(cov_reported), 0.0))
+        if df_resid <= 0:
+            se.fill(np.nan)
+        t_stats = np.divide(beta_reported, se, out=np.full_like(se, np.nan), where=se > 0)
+        p_values = 2 * t_dist.sf(np.abs(t_stats), df=df_resid)
+        critical = t_dist.ppf(1 - alpha / 2, df=df_resid)
+        ci_low = beta_reported - critical * se
+        ci_high = beta_reported + critical * se
 
         # Build result object
         result = ResultSchema()
@@ -1548,6 +649,7 @@ class AbsorbingOLS:
             regressors=list(self.x),
             estimator_name="Absorbing least squares",
             vcetype=vce,
+            weight_type=self._weight_type,
             absorb_var=absorb_var,
             absorb_vars=self.absorb_vars,
             cluster_var=cluster if vce_core == "cluster" else None,
@@ -1558,20 +660,16 @@ class AbsorbingOLS:
             nobs=n,
             n_input_rows=n_input_rows,
             sample_mask=sample_mask,
-            group_count=(
-                int(self._df[self.absorb_vars[0]].nunique())
-                if len(self.absorb_vars) == 1
-                else None
-            ),
+            group_count=(int(self._df[self.absorb_vars[0]].nunique()) if len(self.absorb_vars) == 1 else None),
         )
         result.fit = FitInfo(
             df_model=df_model,
             df_resid=df_resid,
             df_a=df_a,
-            rank=int(np.linalg.matrix_rank(cov_reported)),
+            rank=rank,
             rss=rss,
             tss=tss,
-            mss=rss_r - rss if rss_r is not None else None,
+            mss=mss,
             rmse=rmse,
             r2=r2,
             r2_adj=r2_adj,
@@ -1600,9 +698,13 @@ class AbsorbingOLS:
             values=cov_reported.tolist(),
         )
         warnings = []
+        if df_resid <= 0:
+            warnings.append("No residual degrees of freedom. Coefficient inference is unavailable.")
+        elif k_x and f_stat is None:
+            warnings.append("The joint F test is unavailable because the slope covariance has deficient rank.")
         if self._collinear_dropped:
             warnings.append(f"Collinear variables dropped: {', '.join(self._collinear_dropped)}")
-        if getattr(self, '_num_singletons', 0) > 0:
+        if getattr(self, "_num_singletons", 0) > 0:
             warnings.append(f"Singleton observations dropped: {self._num_singletons}")
         result.diagnostics = DiagnosticsInfo(
             residual_df_correction=None,
@@ -1618,13 +720,11 @@ class AbsorbingOLS:
 
         # Store fitted state for postestimation
         self._is_fitted = True
-        self._beta_full = beta_full
-        self._cov_full = cov_full
-        self._T = T
+        self._residuals = residuals
         self._beta_reported = beta_reported
         self._cov_reported = cov_reported
         self._result = result
-        result._model = self
+        result._attach_model(self)
 
         if savefe:
             result.fixed_effects = self.save_fixed_effects()
@@ -1632,7 +732,7 @@ class AbsorbingOLS:
         result.validate()
         return result
 
-    def predict(self, type: str = "xb", newdata: Optional[pd.DataFrame] = None) -> np.ndarray:
+    def predict(self, type: str = "xb", newdata: pd.DataFrame | None = None) -> np.ndarray:
         """Generate predictions after fitting."""
         if not self._is_fitted:
             raise ValueError("Model has not been fitted. Call fit() first.")
@@ -1645,17 +745,12 @@ class AbsorbingOLS:
         if newdata is not None:
             raise NotImplementedError("Out-of-sample prediction for AbsorbingOLS not yet implemented.")
 
+        assert self._beta_reported is not None
         n = len(self._dep_var)
-        xbd = self._design_matrix @ self._beta_full
-
-        if type == "xbd":
-            # MAP path: _design_matrix does not contain FE dummies,
-            # so xbd must be reconstructed from y - residuals (PANEL-09).
-            if hasattr(self, "_map_residuals") and self._map_residuals is not None:
-                return self._dep_var - self._map_residuals
-            return xbd
         if type == "residuals":
-            return self._dep_var - xbd
+            return self._residuals.copy()
+        if type == "xbd":
+            return np.asarray(self._dep_var - self._residuals)
 
         # xb uses only reported coefficients (x vars + constant, excluding FEs)
         X_reported_cols = []
@@ -1665,32 +760,34 @@ class AbsorbingOLS:
             elif name in self.x:
                 X_reported_cols.append(self._df[name].values.astype(np.float64))
         X_reported = np.column_stack(X_reported_cols) if X_reported_cols else np.zeros((n, 0))
-        xb_reported = X_reported @ self._beta_reported
+        xb_reported: np.ndarray = X_reported @ self._beta_reported
 
         if type == "stdp":
             if self._cov_reported is None:
                 raise ValueError("VCE matrix not available. Call fit() first.")
             var = np.sum((X_reported @ self._cov_reported) * X_reported, axis=1)
-            return np.sqrt(np.maximum(var, 0))
+            return np.asarray(np.sqrt(np.maximum(var, 0)))
         if type == "xb":
             return xb_reported
         if type == "d":
-            return xbd - xb_reported
-        if type == "dresiduals":
-            return self._dep_var - xb_reported
-        return xb_reported  # fallback
+            return np.asarray(self._dep_var - self._residuals - xb_reported)
+        return np.asarray(self._dep_var - xb_reported)
 
     def margins(self, type: str = "dydx") -> SimpleNamespace:
         """Compute marginal effects."""
         if not self._is_fitted:
             raise ValueError("Model has not been fitted. Call fit() first.")
-        from stataflow.postestimation import margins_ame_linear, _build_margins_result
+        from stataflow.postestimation import _linear_margins
 
-        k = len(self._beta_reported)
-        effects = margins_ame_linear(self._beta_reported)
-        J = np.eye(k)
-        return _build_margins_result(
-            effects, J, self._cov_reported, self._coef_names, self._result.sample.nobs
+        assert self._beta_reported is not None and self._cov_reported is not None and self._result is not None
+        return _linear_margins(
+            self._df,
+            self._coef_names,
+            self._beta_reported,
+            self._cov_reported,
+            None if self._reghdfe_mode else self._result.fit.df_resid,
+            weights=self._weights,
+            mode=type,
         )
 
     def save_fixed_effects(self) -> dict[str, pd.Series]:
@@ -1705,56 +802,13 @@ class AbsorbingOLS:
         """
         if not self._is_fitted:
             raise ValueError("Model has not been fitted. Call fit() first.")
-        if self._beta_full is None:
-            raise ValueError("No fitted coefficients available.")
-
-        import warnings
-        reduced_to_orig = {v: k for k, v in self._orig_to_reduced.items()}
-        result: dict[str, pd.Series] = {}
-
-        for fe_idx, info in enumerate(self._dummy_info):
-            var = info["var"]
-            levels = info["levels"]
-            num_levels = info["num_levels"]
-            start = info["start"]
-            kept_reduced = self._fe_dummy_indices_reduced[fe_idx]
-            column_types = info.get("column_types", [])
-
-            alphas = np.zeros(num_levels)
-            has_slopes = False
-            # If add_constant or not the first FE, the first level is the reference
-            # and dummy columns correspond to levels[1:].
-            # Otherwise (no constant, first FE), all levels have dummies.
-            if self.add_constant or fe_idx > 0:
-                for r in kept_reduced:
-                    o = reduced_to_orig[r]
-                    j = o - start
-                    ctype = column_types[j] if j < len(column_types) else ("intercept",)
-                    if ctype[0] == "slope":
-                        has_slopes = True
-                        continue
-                    level_idx = 1 + j
-                    if 0 <= level_idx < num_levels:
-                        alphas[level_idx] = self._beta_full[r]
-            else:
-                for r in kept_reduced:
-                    o = reduced_to_orig[r]
-                    j = o - start
-                    ctype = column_types[j] if j < len(column_types) else ("intercept",)
-                    if ctype[0] == "slope":
-                        has_slopes = True
-                        continue
-                    if 0 <= j < num_levels:
-                        alphas[j] = self._beta_full[r]
-
-            if has_slopes:
-                warnings.warn(
-                    f"save_fixed_effects() for '{var}' currently saves only intercepts; "
-                    "slope coefficients are not yet recovered.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-
-            result[var] = pd.Series(alphas, index=levels)
-
+        if self._effects is None:
+            raise NotImplementedError("Saving individual effects requires technique='lsdv'.")
+        if any(spec.slopes for spec in self.absorb_specs):
+            python_warnings.warn(
+                "save_fixed_effects() reports group intercepts only, excluding heterogeneous slopes.",
+                UserWarning,
+                stacklevel=2,
+            )
+        result = {name: values.copy() for name, values in self._effects.items()}
         return result
